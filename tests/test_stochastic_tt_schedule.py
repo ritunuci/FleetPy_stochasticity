@@ -5,21 +5,35 @@ end, so the post-`end_time` tail keeps being redrawn. This replaced the explicit
 Whether vehicles move on the realized draws is `stochastic_tt`'s decision alone, no longer the
 schedule's.
 
-No network is loaded: every test works on a bare `NetworkBasic` with only the attributes the method
-under test reads, so the module runs in well under a second.
+Each redraw is centred on the current hour's mean, `hr_{t // 3600}` clamped to 6..20, which is the
+hour of the operator folder in force (P2.22); it used to be the nearest hour's (`round`).
+
+No real network is loaded: the tests work on a bare `NetworkBasic` with only the attributes the
+method under test reads, apart from the loader test, which builds a two-node network in a temporary
+folder, and the reference-schedule test, which reads the reference config and its
+`network_dynamics.csv`. The module runs in well under a second.
 
 Run just these with:
     python -m unittest tests.test_stochastic_tt_schedule
 """
 
+import bisect
+import contextlib
+import io
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import pandas as pd
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, REPO)
 
 from src.misc.globals import (  # noqa: E402
+    G_NETWORK_NAME,
+    G_NW_DYNAMIC_F,
     G_SIM_START_TIME,
     G_SIM_TIME_STEP,
     G_STO_TIME_STAMPS,
@@ -29,6 +43,8 @@ from src.routing.NetworkBasic import Edge, NetworkBasic, Node  # noqa: E402
 
 START = 25200
 STEP = 10
+CONSTANT_CFG = os.path.join(REPO, "studies", "example_study", "scenarios",
+                            "constant_config_depot_cali_sc_1.csv")
 
 
 def bare_network(**attributes):
@@ -112,6 +128,87 @@ class TestUpdateNetwork(unittest.TestCase):
 
     def test_nothing_is_redrawn_with_stochastic_tt_off(self):
         self.assertEqual(self.redraws(self.network(stochastic_tt=False), [START, START + 600]), 0)
+
+
+class TestHourLookup(unittest.TestCase):
+    """P2.22: a redraw at `t` is centred on `hr_{t // 3600}`, clamped to 6..20 -- the hour of the
+    operator folder in force -- not on the nearest hour, which `round` gave."""
+
+    HOURS = range(6, 21)
+
+    def network(self, start=START, interval=600):
+        net = configured(interval=interval, start=start)
+        net.stochastic_tt = True
+        net.travel_time_file_folders = {}
+        net.cv_dict = {(0, 1): (0.3, 0.2)}
+        # every hour's mean is its own number, so the mean a draw receives names the hour it used
+        net.hourly_tt_dict = {(0, 1, f"hr_{h}"): float(h) for h in self.HOURS}
+        return net
+
+    def hours_used(self, net, times):
+        """{t: the hour whose mean the redraw at t was centred on}, through `update_network` itself."""
+        used = {}
+        with mock.patch.object(net, "_draw_stochastic_tt_new", return_value=12.0) as draw, \
+                mock.patch.object(net, "_set_stoch_edge_tt"):
+            for t in times:
+                draw.reset_mock()
+                net.update_network(t)
+                if draw.called:
+                    used[t] = int(draw.call_args.args[1])      # (simulation_time, mean_tt, peak, off-peak)
+        return used
+
+    def test_every_redraw_uses_the_hour_it_falls_in(self):
+        times = range(START, 72000 + 1, 600)
+        used = self.hours_used(self.network(), times)
+        self.assertEqual(sorted(used), list(times))
+        for t, hour in used.items():
+            with self.subTest(t=t):
+                self.assertEqual(hour, t // 3600)
+
+    def test_half_past_and_twenty_to_stay_on_the_current_hour(self):
+        # round() gave hr_8 from 07:30, and hr_9 from 08:40 (8.5 rounds to even, so 08:30 kept hr_8)
+        used = self.hours_used(self.network(), [27000, 28200, 30600, 31200, 32400])
+        self.assertEqual(used, {27000: 7, 28200: 7, 30600: 8, 31200: 8, 32400: 9})
+
+    def test_before_06_00_uses_hr_6_and_from_20_00_hr_20(self):
+        used = self.hours_used(self.network(start=18000), [18000, 21000, 21600, 72000, 75600, 86400])
+        self.assertEqual(used, {18000: 6, 21000: 6, 21600: 6, 72000: 20, 75600: 20, 86400: 20})
+
+    def test_the_loader_reads_hr_6_to_hr_20(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "base")
+            os.makedirs(base)
+            with open(os.path.join(base, "nodes.csv"), "w") as f:
+                f.write("node_index,is_stop_only,pos_x,pos_y\n0,False,0.0,0.0\n1,False,100.0,0.0\n")
+            hour_cols = ",".join(f"hr_{h}" for h in range(24))
+            hour_vals = ",".join(str(100.0 + h) for h in range(24))
+            with open(os.path.join(base, "edges.csv"), "w") as f:
+                f.write(f"from_node,to_node,distance,travel_time,peak_cv,offpeak_cv,{hour_cols}\n"
+                        f"0,1,100.0,10.0,0.3,0.2,{hour_vals}\n")
+            with open(os.path.join(base, "crs.info"), "w") as f:
+                f.write("EPSG:32610")
+            with contextlib.redirect_stdout(io.StringIO()):          # the loader prints its progress
+                net = NetworkBasic(d, stochastic_tt=True, scenario_parameters={
+                    G_STO_TT_UPDATE_INTERVAL: 600, G_SIM_START_TIME: START, G_SIM_TIME_STEP: STEP})
+        self.assertEqual({h for (_o, _d, h) in net.hourly_tt_dict}, {f"hr_{h}" for h in self.HOURS})
+        self.assertEqual(net.hourly_tt_dict[(0, 1, "hr_6")], 106.0)
+
+    def test_on_the_reference_schedule_every_redraw_uses_the_operator_folders_hour(self):
+        """The check `calibration_project` 2c3e598 ran: at every redraw of the reference day and its
+        tail, the hour of the mean equals the clock hour of the operator folder in force."""
+        cfg = pd.read_csv(CONSTANT_CFG, index_col=0)["Parameter_Value"]
+        start = int(float(cfg[G_SIM_START_TIME]))
+        interval = int(float(cfg[G_STO_TT_UPDATE_INTERVAL]))
+        network_dir = os.path.join(REPO, "data", "networks", str(cfg[G_NETWORK_NAME]))
+        dynamics = pd.read_csv(os.path.join(network_dir, str(cfg[G_NW_DYNAMIC_F])))
+        folder_times = sorted(int(t) for t in dynamics["simulation_time"])
+        used = self.hours_used(self.network(start=start, interval=interval), range(start, 86400 + 1, interval))
+        self.assertTrue(used)
+        for t, hour in used.items():
+            with self.subTest(t=t):
+                self.assertGreaterEqual(t, folder_times[0], "a redraw before the first operator folder")
+                in_force = folder_times[bisect.bisect_right(folder_times, t) - 1]
+                self.assertEqual(hour, in_force // 3600)
 
 
 class TestMovementSource(unittest.TestCase):

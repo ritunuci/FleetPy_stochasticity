@@ -242,7 +242,9 @@ class NetworkBasic(NetworkBase):
                     peak_cv = float(data["peak_cv"])
                     off_peak_cv = float(data["offpeak_cv"])
                     self.cv_dict[(from_node, to_node)] = (peak_cv, off_peak_cv)
-                    for i in range(7, 21):            # This 7 and 21 is for the operation period in our current study
+                    # RL-GYM: P2.22 -- hr_6..hr_20 (was hr_7..hr_20), the hours of the operator folders
+                    # time_21600..time_72000, so 06:00-07:00 matches time_21600 as well
+                    for i in range(6, 21):
                         self.hourly_tt_dict[(from_node, to_node, f"hr_{i}")] = float(data[f"hr_{i}"])
 
             self._configure_stochastic_tt_schedule(scenario_parameters)
@@ -314,8 +316,11 @@ class NetworkBasic(NetworkBase):
         if self.stochastic_tt:
             if self._is_stochastic_tt_update_time(simulation_time):
                 LOG.info(f"STOCHASTIC NETWORK UPDATE HAPPENED HERE FOR SIMULATION TIME {simulation_time}")
-                simulation_hr = int(round(simulation_time / 3600))
-                clamped_hr = min(max(simulation_hr, 7), 20)
+                # RL-GYM: P2.22 -- the current hour (floor), not the nearest (round): the operator loads
+                # hr_h at h:00 and keeps it until (h+1):00, and round() moved vehicles onto hr_(h+1) from
+                # h:30 or h:40 on. Clamped to 6..20, as the loader reads. As calibration_project 2c3e598.
+                simulation_hr = int(simulation_time // 3600)
+                clamped_hr = min(max(simulation_hr, 6), 20)
                 for key, value in self.cv_dict.items():
                     from_node, to_node = key
                     mean_tt = self.hourly_tt_dict[(from_node, to_node, f"hr_{clamped_hr}")]

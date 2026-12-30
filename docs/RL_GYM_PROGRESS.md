@@ -4909,3 +4909,60 @@ Verification:
 
 Commits: `909f8e1` and this one, both made by Claude at Ritun's request, without a co-author
 line. P2.21 is not started.
+
+---
+
+## P2.22 — STARTED 2026-12-30 14:19
+Files I will touch: src/routing/NetworkBasic.py, tests/test_stochastic_tt_schedule.py,
+docs/SDPDP_GYM_SPEC_v2.md (§2.5, §8 P2.21 and P2.22, After Phase 2, §10), docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2026-12-30): port `calibration_project` commit `2c3e598` (branch
+`hazard-recalibration`), which centres the stochastic travel-time draws on the current hour's mean
+instead of the nearest hour's. Not part of this item, and already uncommitted in the working tree:
+the `observers.py` docstring fix (load times, routing-fix wording) and Ritun's config edits
+(`op_max_wait_time`, `op_max_detour_time_factor`, `op_const_boarding_time`).
+
+## P2.22 — DONE 2026-12-30 14:22 — awaiting Ritun's verification
+
+Files changed:
+- `src/routing/NetworkBasic.py` — `loadNetwork` reads `hr_6`-`hr_20` (was `hr_7`-`hr_20`);
+  `update_network` takes the hour as `int(simulation_time // 3600)`, clamped to 6-20 (was
+  `int(round(simulation_time / 3600))`, clamped to 7-20). Both carry `# RL-GYM: P2.22` comments;
+  the loop's old comment ("This 7 and 21 is for the operation period in our current study") is
+  replaced. Same behaviour as `calibration_project` `2c3e598`.
+- `tests/test_stochastic_tt_schedule.py` — new `TestHourLookup`, 5 tests; module docstring and
+  imports updated for them.
+- `docs/SDPDP_GYM_SPEC_v2.md` — §8 P2.22 (new); P2.21's "Not in this item" note points to it;
+  §2.5 states the lookup; After Phase 2 step 1 and §10 name P2.22 beside P2.21.
+- `docs/RL_GYM_PROGRESS.md` — the STARTED entry and this one.
+
+### VERIFY findings
+
+- Only `NetworkBasic` reads `hourly_tt_dict` and computes the hour (search of `src/`, the backup
+  copies aside). `NetworkBasicWithStore.update_network` is `return super().update_network(...)`;
+  `NetworkImmediatePreproc` also calls `super()`. `NetworkPartialPreprocessed` overrides
+  `update_network` without stochastic redraws; it is not this scenario's type and is unchanged.
+- `calibration_project`, branch `hazard-recalibration`: `2c3e598` (2026-11-15) is the only change
+  to `NetworkBasic.py` after its initial commit `e3bce59`. The network data of `909f8e1` is
+  byte-identical to that branch's (`edges.csv`, `nodes.csv`, `tt_stochastic.csv`,
+  `network_dynamics.csv`, the operator files), except `crs.info`, which is `EPSG:32632` there.
+
+### Verification
+
+1. `python -m unittest -v tests.test_stochastic_tt_schedule`: 16 tests, OK (11 before, 5 new).
+2. The 5 new tests against HEAD's `NetworkBasic.py`, loaded from `git show HEAD:` into a scratch
+   module: all 5 fail, 69 failures across subtests, exactly in the `round` windows (07:30 -> hr_8,
+   08:40 -> hr_9, ...), and the loader test fails on the missing `hr_6`.
+3. The real network through the reference engine: `NetworkBasicWithStore` on `example_network`,
+   `stochastic_tt` on, the draw replaced by its mean so no random number is consumed. Hours loaded:
+   6-20. At all 103 redraws from 07:00 to 24:00, every one of the 9,602 edges is centred on
+   `hr_(t // 3600)` to within 2.8e-14 s.
+4. `tests.test_stochastic_tt_schedule`, `tests.test_network_data`, `tests.test_rider_decline_model`
+   and `tests.test_rl_gym_observers` together: 209 tests, OK.
+
+Not run: the two-runs-one-seed and env-driven-greedy-against-stock-greedy checks that P2.22's
+"How Ritun verifies" lists, the P1.10 gate, and the full suite (it contains the gate, which fails
+by construction until the re-establishment). The working tree also carries Ritun's uncommitted
+config edits, so a simulation run now would test the two changes together.
+
+**Stopping here.** No commits made (§0).

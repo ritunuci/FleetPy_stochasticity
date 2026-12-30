@@ -385,6 +385,11 @@ unregistered copy `Backup_files_by_Ritun/NetworkBasic.py`. The backup copies of 
 (`base - Copy/`, `base/*_backup_latest.csv`) and the unused `data/networks/network_dynamics.csv`
 went with it.
 
+**Each redraw is centred on the current hour's mean**, `hr_{t // 3600}` clamped to 6–20, which is
+the hour of the operator folder in force (P2.22, ported from `calibration_project`, where this
+network data comes from). Before P2.22 it was the nearest hour's (`round`), which moved vehicles
+onto the next hour's mean at h:30 or h:40 while the operator kept the current one until the hour.
+
 ### 2.6 Constructor side effects — the reset problem
 
 `FleetSimulationBase.__init__` does all of this on **every** instantiation:
@@ -3980,7 +3985,50 @@ and the hourly means, and group_2's peak CV being lower than its off-peak CV. *(
 new network data (§2.5) closes the gap between `operator_exp_tt` and the hourly means and replaces
 every CV, so the group_2 finding no longer applies as written. With the operator now planning on
 exact hourly means, the hour lookup matters more: `round` moves vehicles onto the next hour's
-mean 20 or 30 minutes before the operator's folder changes.)*
+mean 20 or 30 minutes before the operator's folder changes. The hour lookup is now P2.22.)*
+
+---
+
+### P2.22 — Centre each travel-time draw on the current hour's mean
+
+*Added on 2026-12-30 at Ritun's request, after Phase 2: a port of `calibration_project` commit
+`2c3e598` (branch `hazard-recalibration`), the repository the network data of 2026-12-30 comes
+from (§2.5).* It changes the stochastic travel-time model, which §10 otherwise puts out of scope;
+Ritun made it a work item, so that line of §10 does not apply to it.
+
+**Files:** `src/routing/NetworkBasic.py`, `tests/test_stochastic_tt_schedule.py`;
+`docs/SDPDP_GYM_SPEC_v2.md` (§2.5, P2.21's note, After Phase 2, §10), `docs/RL_GYM_PROGRESS.md`
+
+**The problem: vehicles switched to the next hour's mean before the operator did.** At each redraw
+`update_network` centred the draw on `hr_{int(round(t / 3600))}`, clamped to 7–20. `round` picks
+the nearest hour, not the current one, and Python rounds exact halves to even, so the switch to
+`hr_(h+1)` fell at h:30 when h+1 is even and at h:40 when it is odd. The operator's folder
+`time_{3600h}` holds `hr_h` and is in force from h:00 to (h+1):00, so for 20 or 30 minutes of every
+hour vehicles drove on the next hour's mean while the operator planned on the current one: 300 of
+the 747 minutes from 07:00 to `end_time`. Network-wide the largest gaps were +17.8% (07:30–08:00),
+−13.7% (17:30–18:00), +11.1% (16:40–17:00) and −10.4% (08:40–09:00). The error is systematic, at
+the same clock times every day, so a policy could learn it from the time features.
+
+**The fix, as `2c3e598`:** the hour is `int(t // 3600)`, clamped to **6–20**, and the loader reads
+`hr_6`–`hr_20` instead of `hr_7`–`hr_20`, so 06:00–07:00 matches the `time_21600` folder too.
+- **VERIFY:** only `NetworkBasic` reads `hourly_tt_dict` and computes the hour, and the reference
+  engine `NetworkBasicWithStore` reaches it through `super().update_network`. True on 2026-12-30.
+- The draws, the schedule and the stream are unchanged; only which hourly mean a draw is centred
+  on changes. The peak/off-peak CV choice reads `t` directly and is unaffected.
+- With `stochastic_tt` FALSE nothing changes.
+
+**How Ritun verifies:**
+- Unit tests in `tests/test_stochastic_tt_schedule.py` (`TestHourLookup`): every redraw on the
+  600 s grid uses the hour it falls in, including h:30 and h:40; before 06:00 it uses `hr_6` and
+  from 20:00 `hr_20`; the loader reads `hr_6`–`hr_20`; on the reference schedule every redraw's
+  hour equals the clock hour of the operator folder in force (the check `2c3e598` ran). All five
+  fail on the previous code.
+- Two runs on one seed: byte-identical, apart from the log and the timer columns of
+  `3-0_op-dyn_atts.csv`. Env-driven greedy equals stock greedy on the new code.
+- Not the byte gate: this changes simulation output, so it joins the one-time re-establishment
+  (After Phase 2, step 1).
+
+**Commit:** `RL-GYM: centre each travel-time draw on the current hour's mean`
 
 ---
 
@@ -3994,7 +4042,7 @@ In this order:
    P2.4's sweep, and run a short training on the corrected simulator to size the weight sweep.
    *(The fix is done -- commit `c3a8f36`, followed by the uniform 600 s redraw schedule; §2.5.
    The rest of this step waits until the remaining simulation changes are in, so that the
-   baselines, gates, sweep and short training are re-run once. P2.21 is one of them.)*
+   baselines, gates, sweep and short training are re-run once. P2.21 and P2.22 are two of them.)*
 2. **Reward weight sweep** over `w_pickup`, `w_wait`, `w_reject`, `w_cancel` and `w_decline`,
    with repositioning off, to set the weights for full-length training. Its design — the rule
    for choosing a winner, the validation days being `corpus_val/`'s 12 (P2.17), never the 14
@@ -4275,7 +4323,7 @@ decision point can be added without touching `SDPDPAssignmentEnv`.
 - Multi-agent formulations
 - Charging and depot decisions
 - Any modification to the diffusion cancellation, no-show, or stochastic travel time models
-  *(except P2.21, which Ritun made a work item)*
+  *(except P2.21 and P2.22, which Ritun made work items)*
 - **Anything touching service / PUDO durations.** The mechanism in `TravelerModels.py`,
   `PlanRequest.py`, and `insertion.py` -- boarding drawn per request from the gamma fit,
   alighting from the demand file, the planner on the constant `op_const_boarding_time` (§2.5)
