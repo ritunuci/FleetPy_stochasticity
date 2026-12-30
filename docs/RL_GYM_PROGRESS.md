@@ -4966,3 +4966,96 @@ by construction until the re-establishment). The working tree also carries Ritun
 config edits, so a simulation run now would test the two changes together.
 
 **Stopping here.** No commits made (§0).
+
+---
+
+## P2.21 — STARTED 2026-12-30 15:26 (Part 1 only: measurement, no code change)
+Files I will touch: docs/RL_GYM_PROGRESS.md. The measurement script lives in the session
+scratchpad (Ritun: scratchpad, not a committed tool); its simulation runs write to
+`studies/example_study/results/p2_21_part1_*` (git-ignored), never the reference run's directory.
+
+Config: the committed reference config, `3b0ca40` (Ritun: commit it first and measure on it).
+
+### Correction to earlier records (append-only, §0)
+
+Lines 4564-4565 (P2.19 DECISIONS) say the November-data item "moves to **P2.21**", and line 4822
+(P2.20 DONE) says "P2.21 is not started" in that sense. That item was never written; P2.21 is the
+travel-time item Ritun added on 2026-12-18, and the spec's two references to the November item no
+longer carry a number (`6310a59`, §8 P2.19).
+
+## P2.21 — Part 1 DONE 2026-12-30 15:35 — awaiting Ritun's decision on Part 2
+
+Files changed: `docs/RL_GYM_PROGRESS.md` (the STARTED entry and this one). No code changed.
+Script, data and logs in the session scratchpad
+(`/private/tmp/claude-501/-Users-ritunsaha-code-FleetPy-stochasticity/d0869789-1dfc-48f6-a241-4adcbae5845a/scratchpad/p2_21_part1/`:
+`p2_21_part1.py`, `data/`, `logs/analysis_10_seeds.txt`, `logs/mc_grid.txt`). Simulation output in
+`studies/example_study/results/p2_21_part1_s42` ... `_s51` and `p2_21_part1_plain_s42` (git-ignored).
+
+### Method
+
+Stock greedy on the reference day (2024-06-20, committed config `3b0ca40`, so the network of
+`909f8e1` and P2.22's hour lookup), seeds 42-51. `NetworkBasic.update_network` and
+`move_along_route` are wrapped at runtime in each worker process; nothing in `src/` is edited.
+Recorded: every redraw (time, the draw of all 9,602 edges) and every complete edge traversal
+(vehicle, leg, edge, entry and exit time, draw at entry). Compared: each traversal with the draw in
+force when the vehicle entered (the last redraw at or before entry; entry exactly at a redraw takes
+the new draw). "Operator window" read as the hour each operator travel-time folder is in force.
+
+### Checks
+
+- Recording does not perturb the run: recorded and unrecorded seed 42 have byte-identical
+  `1_user-stats.csv`, `2-0_op-stats.csv`, `final_state.csv`, `standard_eval.csv` and
+  `standard_mod-0.0_veh_eval.csv`; they differ only in the run's name and path in
+  `00_config.json`, the log, and the two `perf_counter` columns of `3-0_op-dyn_atts.csv`.
+- No unknown entries or edge mismatches; the draw read at entry equals the snapshot in every case.
+- 153,138 of 153,148 traversals match "entry draw until the redraw, the new draw after" to 7.3e-12 s
+  (as on 2026-11-01). The other **10** took 27 s to 2.9 h longer than continuous driving allows:
+  the vehicle stood on the edge for part of the traversal. Not traced; left out of the
+  measurement, with the 10 driving legs containing them. Three resume within 7 s after 17:00.
+- The reference run's directory is untouched (files dated 2026-10-20).
+
+### Results: mean traversal / mean entry draw - 1 (10 seeds, ± SE over seeds)
+
+| group, regime (CV) | traversals/day | straddling | mean entry draw | observed | formula | MC, same entries |
+|---|---|---|---|---|---|---|
+| group_1 off-peak (0.23) | 317 | 7.9% | 46.0 s | -0.18% ± 0.27 | -0.37% | -0.40% |
+| group_1 peak (0.7) | 357 | 7.2% | 44.5 s | **-3.05% ± 0.64** | -3.15% | -3.11% |
+| group_2 off-peak (0.1) | 4,536 | 2.7% | 16.5 s | +0.01% ± 0.04 | -0.03% | 0.00% |
+| group_2 peak (0.7) | 5,556 | 2.8% | 17.0 s | **-1.19% ± 0.17** | -1.36% | -1.35% |
+| group_3 off-peak (0.9) | 1,875 | 3.0% | 18.6 s | **-1.78% ± 0.31** | -2.27% | -2.27% |
+| group_3 peak (0.3) | 2,672 | 2.8% | 18.7 s | -0.23% ± 0.06 | -0.24% | -0.21% |
+| **all** | 15,314 | 3.0% | 18.6 s | **-0.84% ± 0.05** | -0.97% | -0.96% |
+
+"Formula" is -m²c²/(2I) summed over the traversals' own means and CVs, over the sum of means; the
+hour-change term m(m'-m)/(2I) moves it by under 0.03 points anywhere. "MC, same entries" draws
+fresh travel times for each observed entry (its actual time to the next redraw, 200 repetitions).
+No continuous traversal spanned two redraws. Every cell agrees with the formula within 1.6 SE;
+overall the observed bias is 0.12 points smaller than the Monte Carlo (2.3 SE over seeds, 7 of 10
+seeds above it). The measurement is heavy-tailed (seed 44 alone: -0.53% against -0.97%), so ten
+seeds do not settle whether that gap is real.
+
+### Results: whole driving legs per operator window
+
+624 complete legs a day, mean ~450 s; 62.5% contain at least one straddling traversal. Driving
+time against the entry-draw counterfactual (sum of entry draws, ignoring knock-on timing):
+**-0.84% ± 0.05% overall**; by the hour the leg starts, from -0.34% (13:00-14:00) and -0.36%
+(07:00-08:00) to -1.21% (11:00-12:00) and -1.31% (18:00-19:00). Affected legs differ by 7-19 s on
+average; per window the 5th percentile runs -5% to -11% and the 95th +2% to +7%.
+
+### Formula cross-check (network-only Monte Carlo, 4M paired samples per cell)
+
+Holds within the Monte Carlo's SE for every mean of 10-300 s and CV of 0.1-0.9 where draws stay
+under I = 600 s. It overstates where they do not: 120 s at CV 0.9, -7.8% against -8.1%; 300 s at
+CV 0.7 and 0.9, -10.7% and -15.7% against -12.3% and -20.3%. This network's mean entry draws are
+16-46 s, so the formula applies here.
+
+**Stopping here.** Ritun decides whether Part 2 proceeds. No commits made (§0).
+
+Ritun (2026-12-30): findings logged, P2.21 kept open. Still to decide, later: whether Part 2
+proceeds (and its three decisions), more seeds to settle the 0.12-point gap, whether the
+standing-on-an-edge traversals get looked into, and keeping or deleting the eleven
+`results/p2_21_part1_*` folders.
+The script, data and logs are copied to `studies/example_study/results/p2_21_part1_analysis/`
+(git-ignored, 63 MB; the scratchpad does not survive the session). Re-running
+`python p2_21_part1.py analyze --data <that folder>/data` there reproduces
+`logs/analysis_10_seeds.txt` exactly.
