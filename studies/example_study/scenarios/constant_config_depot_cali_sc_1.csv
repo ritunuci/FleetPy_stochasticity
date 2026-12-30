@@ -20,14 +20,14 @@ rq_type,BasicRequest_no_show
 user_max_decision_time,0
 ##2,FleetControl
 op_min_wait_time,0
-op_max_wait_time,1500
+op_max_wait_time,2092
 op_max_wait_time_2,
-op_max_detour_time_factor,20
+op_max_detour_time_factor,45
 op_offer_time_window,
 op_add_constant_detour_time,
 op_max_constant_detour_time,
 op_min_detour_time_window,
-op_const_boarding_time,300
+op_const_boarding_time,30
 op_add_boarding_time,0
 op_base_fare,0
 op_distance_fare,0.1
