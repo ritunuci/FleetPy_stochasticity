@@ -383,8 +383,9 @@ class CandidateObserver(AbstractObserver):
         Read through the attribute every time and **never held across calls**:
         `NetworkBasicWithStore._reset_internal_attributes_after_travel_time_update` rebinds
         `travel_time_infos` to a fresh dict rather than clearing it, and `load_tt_file` does
-        that at every operator travel-time file load (07:00, 09:00, 12:00, 16:00, 18:00 on the
-        reference day). A held reference silently goes stale from the first load onwards.
+        that at every operator travel-time file load (each time `network_dynamics.csv` lists:
+        hourly from 07:00 on the reference day). A held reference silently goes stale from the
+        first load onwards.
         """
         cache = getattr(routing_engine, "travel_time_infos", None)
         return None if cache is None else frozenset(cache)
@@ -396,10 +397,10 @@ class CandidateObserver(AbstractObserver):
         only when the key is absent (`NetworkBasicWithStore.py:151`) and so can never overwrite
         an entry the simulation already owns: the added set is precisely `after - before`.
 
-        Why it matters: until the §2.5 defect is fixed, `Router` runs on the live realized
-        travel-time draw, so an entry the observer leaves behind changes what later planning
-        reads, and the P1.10 gate fails. Once that defect is fixed this is unnecessary but
-        harmless.
+        Why it mattered: through Phase 2, `Router` ran on the live realized travel-time draw
+        (the §2.5 defect), so an entry the observer left behind changed what later planning
+        read, and the P1.10 gate failed. Since the fix (`c3a8f36`) the cache holds expected
+        travel times only, so the restoration is unnecessary but harmless, and it stays (§2.5).
 
         `travel_time_infos` is the **only** cache in play: it is the one store
         `NetworkBasicWithStore` declares, its two writers are `_add_to_database` and
