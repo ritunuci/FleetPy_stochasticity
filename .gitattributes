@@ -1,0 +1,6 @@
+# Network data is generated on another (Windows) machine and copied back here: store it with LF
+# whatever line endings arrive. Scoped to data/networks/ on purpose. Committed CRLF files elsewhere
+# (the demand corpus, arrival_baseline.csv, RL_GYM_EVAL_SEEDS.csv) are hashed, and normalising them
+# would change corpus_hash, baseline_hash and the seed record's frozen md5.
+data/networks/**/*.csv text eol=lf
+data/networks/**/crs.info text eol=lf

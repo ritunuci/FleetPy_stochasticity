@@ -4820,3 +4820,92 @@ re-run: OK.
   only if all three are identical (they are).
 
 **Stopping here.** No commits made (§0). P2.21 is not started.
+
+---
+
+## Network data replaced, and a guard for it — 2026-12-30 12:43 (Ritun's changes, not a §8 item)
+
+§0 asks for data-file changes to be recorded here as well as in the commit message. Two commits:
+`909f8e1` (the data) and the commit that carries this entry (the guard).
+
+### `909f8e1` — the network data
+
+Ritun generated new network data on another (Windows) machine and copied it back here (every
+file stamped 11:40:43). Checked against HEAD before committing:
+
+- `base/edges.csv`: same 9,602 edges, order, columns, distances and base `travel_time`. New
+  `peak_cv`/`offpeak_cv` (set per highway group) and all 24 `hr_` columns. The lat/lon columns
+  differ by float noise of at most 1e-9.
+- `operator_exp_tt`: five folders (25200, 32400, 43200, 57600, 64800) became fifteen hourly ones
+  (21600-72000). Each equals its hour's `hr_` column of the new `edges.csv` to within 6e-14 s;
+  the old files were not tied to the `hr_` columns (ratio 0.46-1.88). `travel_time` moved to the
+  last column; `load_tt_file` reads it by name. `network_dynamics.csv` lists the fifteen. The
+  21600 folder is never loaded in the reference scenario, which starts at 25200.
+- Fixed before committing:
+  - `base/crs.info` had come back as `EPSG:32632`, the value before `2ef25f3`. Rewritten to
+    `EPSG:32610` with no trailing newline: byte-identical to `2ef25f3`, so not in the commit.
+  - Every copied file had CRLF line endings; converted to LF. `nodes.csv` and
+    `tt_stochastic.csv` differed from HEAD only in line endings and are byte-identical again, so
+    not in the commit.
+  - The fleet-size edit (07:00 0.7 -> 0.75, 08:00 0.9 -> 0.75) reverted at Ritun's request, to
+    the committed bytes (which are CRLF; kept). With the edit,
+    `test_the_active_features_follow_the_schedule_over_the_day` failed three subtests (9 active
+    vehicles instead of 8 and 11).
+  - `base/time_stamps.csv` deleted at Ritun's request: redraw times come from
+    `sto_tt_update_interval`, the live loader's read is commented out (`NetworkBasic.py:207`),
+    and the only reader left is the unregistered `Backup_files_by_Ritun/NetworkBasic.py:225`.
+- Deleted by Ritun, read by nothing: `base - Copy/`, `base/edges_backup_latest.csv`,
+  `base/nodes_backup_latest.csv`, `example_active_fleetsize - Copy.csv`, and
+  `data/networks/network_dynamics.csv` (`nw_dynamic_f` resolves inside the network folder).
+- Spec, same commit: §2.5 records the replacement; P2.21's bias example moves to the new CVs
+  (2.0% at CV 0.9 and 1.2% at CV 0.7, 30 s edge); its "Not in this item" note says the
+  `operator_exp_tt` gap is closed and the group_2 finding no longer applies as written; §2.10
+  and P2.1 note that `base - Copy/` is gone.
+
+Checks: `tests.test_stochastic_tt_schedule` and `tests.test_rider_decline_model`, 25 tests, OK.
+`TestGlobalBlockInTheEnv.test_the_active_features_follow_the_schedule_over_the_day`, OK, building
+the env on the new network. The reference output directory is untouched (files still dated
+2026-10-20). Not run: the P1.10 gate and `evaluate --verify`. The new data moves simulation
+output, so they fail by construction until the one-time re-establishment (After Phase 2, step 1).
+
+### This commit — the guard
+
+The copy-back is what brought in the stale CRS and the CRLF, and the generating machine is
+outside the repository, so the guard sits where the files land:
+
+- `.gitattributes` (new): `data/networks/**/*.csv` and `data/networks/**/crs.info` are
+  `text eol=lf`. Scoped on purpose: 161 committed files elsewhere are CRLF, among them the demand
+  corpus (`corpus_hash`), `arrival_baseline.csv` (`baseline_hash`) and `RL_GYM_EVAL_SEEDS.csv`
+  (frozen md5); normalising those would make the env refuse to start (trap 16). Every network
+  file was already LF in the index, so nothing is renormalised; `git status` showed only the two
+  new files.
+- `tests/test_network_data.py` (new, 2 tests, on the network that
+  `constant_config_depot_cali_sc_1.csv` names): `crs.info` must reproduce the nodes' `lat`/`lon`
+  from `pos_x`/`pos_y` within 1e-6° (§2.10's check); every folder in `network_dynamics.csv` must
+  exist, and its `operator_exp_tt.csv` must list each edge of `edges.csv` exactly once with a
+  finite, positive `travel_time`. A check that each folder equals its `hr_` column was left out
+  (Ritun).
+
+Verification:
+- `python -m unittest -v tests.test_network_data`: 2 tests, OK, 0.2 s. Under the CRS in the repo
+  the errors are 4.5e-9° (lat) and 6.2e-10° (lon), §2.10's figures.
+- Against broken scratch copies: `EPSG:32632` misses longitude by 132° and fails; an operator
+  file cut to 8,999 edges reports 603 missing; an absent folder is reported.
+- `git check-attr`: the rule applies to the network CSVs and `crs.info`, and not to the `.tif`,
+  the corpus, `arrival_baseline.csv` or `RL_GYM_EVAL_SEEDS.csv`.
+- In a throwaway repo in the scratchpad: CRLF network files are stored as LF on `git add`, a CRLF
+  demand file stays CRLF, and a CRLF-only re-copy of an unchanged file shows `M` but has an empty
+  diff and leaves nothing to commit after `git add`.
+- `python -m unittest discover -s tests` discovers 726 tests (699 at P2.20, plus 27), with no
+  import failures. The full suite was not run: it contains the gate.
+
+### Open, Ritun's
+
+- The new CVs are not reviewed yet (deferred by Ritun).
+- The hour lookup `int(round(t / 3600))`: vehicles move onto the next hour's mean 20 or 30
+  minutes before the operator's folder changes (P2.21, "Not in this item").
+- On the generating machine: `to_csv(..., lineterminator="\n")`, and copy back only what the
+  generator writes (`edges.csv`, the `time_*` folders, `network_dynamics.csv`).
+
+Commits: `909f8e1` and this one, both made by Claude at Ritun's request, without a co-author
+line. P2.21 is not started.
