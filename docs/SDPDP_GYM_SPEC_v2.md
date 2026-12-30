@@ -622,6 +622,13 @@ in the held-out split, so it stays a **training** day in `corpus/`. Recorded so 
 reader checking "no day sits in two places" does not mistake it for a split error: the four
 corpus directories are disjoint, and `thursday/` sits outside the split system by design.
 
+**`extra_demand/` is outside the corpus, and nothing reads it.** It holds 22 demand days from
+Nov–Dec 2023, all Tue/Wed/Thu, landed in commit `1951175` and kept for possible future reference.
+Checked 2026-12-30: no training, validation, test, sweep or gate path names the directory; no
+frozen record (`corpus_manifest.json`, `RL_GYM_EVAL_SEEDS.csv`, `RL_GYM_HELDOUT_SPLIT.csv`) lists
+any of its days; and none of its filenames appears in another demand directory. Using it for
+anything is Ritun's decision and would be a work item of its own.
+
 **List demand days by `*.csv` only.** Every reader of the corpus directories enumerates days by
 the `.csv` extension and ignores every other entry. macOS creates and rewrites `.DS_Store` in
 these directories on its own — `corpus/` holds one now — and it is untracked, so it can appear,
@@ -3633,8 +3640,10 @@ validated against the manifest vocabulary, and a November day had no column to l
 copies a training-day file into a temp directory under a new date name — a Tuesday as
 `2024-11-05.csv` — so the arrivals are a real corpus Tuesday's and only the filename says
 November (§2.9: the filename is the only record of which day a file is). **No November data,
-folder, seed file or flag is added**; that is **P2.21** (it was to be P2.20 until this item's
-verification turned up the harness-reproducibility defect, which took that number).
+folder, seed file or flag is added.** *(Corrected 2026-12-30. This line named a later work item for
+November data, first as P2.20 and then as P2.21. That item was never written, and P2.21 is now the
+travel-time item. The Nov–Dec 2023 days that landed afterwards sit in `extra_demand/`, which
+nothing reads; see §2.9.)*
 
 **Figures, all measured over `corpus/` and `corpus_val/` only — `corpus_eval/` was not read:**
 the eight figures of §8 P2.6's new known-limitation paragraphs, which this item added and which
@@ -3678,8 +3687,8 @@ the identical pairs in separate processes is stable, which is what narrows this 
 sequencing inside a worker rather than to the demand or the models. **Diagnosed no further in
 this item, and not treated as acceptable** (§0): a KPI table that moves between runs cannot pin
 anything. **Ritun made it its own work item, P2.20**, and the gate is re-run after that fix —
-which is when its md5 becomes a real reference. The November-data item that was to be P2.20 moves
-to **P2.21**.
+which is when its md5 becomes a real reference. *(This also said the November-data item that was
+to be P2.20 moved to P2.21. That item was never written; see "No month dependency left" above.)*
 
 *(P2.20 found the cause, and it is not the one described above; see §8 P2.20. Nothing leaked
 between episodes and no rider-side draw flipped. **`1_user-stats.csv` lost whole rows to the
@@ -3877,6 +3886,86 @@ files of 179, 271, 290 and 310 rows -- identical in every run -- and one with no
 
 ---
 
+### P2.21 — Keep a vehicle's travel-time draw until it leaves the edge
+
+*Added by Ritun on 2026-12-18, after Phase 2. Not started.* It changes the stochastic travel-time
+model, which §10 otherwise puts out of scope; Ritun made it a work item, so that line of §10 does
+not apply to it.
+
+**Files** (expected; confirm when starting): `src/routing/NetworkBasic.py`,
+`tests/test_stochastic_tt_schedule.py`; `docs/SDPDP_GYM_SPEC_v2.md` (§2.5),
+`docs/RL_GYM_PROGRESS.md`
+
+**The problem: under a high CV the fleet drives faster than the travel times it draws.**
+`NetworkBasic.move_along_route` reads the current edge's travel time from
+`travel_infos_stochastic_to` on every call and drives the remaining fraction of the edge
+(`1 − c_pos[2]`) at that value. When a redraw lands while a vehicle is on an edge, the rest of the
+edge is driven at the new draw. A slow draw keeps the vehicle on the edge longer, so it is the one
+most likely to be cut short by a redraw, and the new draw is on average faster. A fast draw is
+rarely interrupted. On net, traversals are shorter than the draws they started on, and they vary
+less than the configured CV, because a cut-short traversal averages two draws. *(Seen in the
+stochastic travel-time check of 2026-11-01, uncommitted: on the reference day, seed 42, 602 of
+14,046 edge traversals straddled a redraw, and each matched "old draw until the redraw, new draw
+after" to 7e-12 s.)*
+
+**Expected size.** A vehicle enters an edge on draw `d`, `τ` seconds before the next redraw. If
+`τ < d`, it drives `τ` at `d` and the remaining fraction `1 − τ/d` at a fresh draw `d′`, so its
+time differs from `d` by `(1 − τ/d)(d′ − d)`. Averaging over `d′` (mean `m`) and over `τ`, uniform
+on the redraw interval `I` (600 s), for draws shorter than `I`:
+
+    E[traversal] − m = E[(m − d) · d] / (2I) = −Var(d) / (2I) = −m² c² / (2I)
+
+That is `m c² / (2I)` faster in relative terms: about **2.4%** for a 30 s edge at CV 0.99 (group_3
+at peak) and 0.4% at CV 0.4. It grows with the edge's mean time. Draws longer than `I` straddle
+more than one redraw and are outside this approximation.
+
+**Part 1 — measure it on the current code, before changing anything.**
+- Run the reference day with every redraw recorded, over several seeds (only ~600 traversals a day
+  straddle a redraw). Compare each traversal with the draw in force when the vehicle entered the
+  edge. Report mean traversal ÷ mean entry draw per highway group and CV regime, against the
+  formula, and the effect on whole driving legs per operator window.
+- Cross-check the formula with a network-only Monte Carlo (no FleetPy run).
+- Report the measurement and stop. Ritun decides whether Part 2 proceeds.
+
+**Part 2 — the fix: a vehicle keeps the draw it entered the edge on.** When a vehicle starts an
+edge, `move_along_route` records the draw in force for that edge, keyed by `sim_vid_id` and the
+edge `(o, d)`, and uses it until the vehicle reaches `d`; the record is dropped at the node. A
+vehicle entering after a redraw takes the new draw.
+- **VERIFY:** `Vehicles._move` is the only caller of `move_along_route` and always passes
+  `sim_vid_id = (op_id, vid)`. True on 2026-12-18.
+- **VERIFY:** the network object is rebuilt with every simulation, including every env `reset()`,
+  so the records cannot leak between episodes.
+- The draws themselves do not change: every edge is redrawn on the same schedule from the same
+  stream. Which draw a vehicle uses changes, and through timing, everything downstream.
+- With `stochastic_tt` FALSE nothing changes: vehicles drive on `operator_exp_tt`.
+
+**Decisions for Ritun before code:**
+1. **Overtaking.** Two vehicles on one edge can move at different speeds -- one held on a slow draw,
+   one that entered after a redraw on a fast one -- so the later one can overtake. Accept it, or
+   not.
+2. **Entry exactly at a redraw time** takes the new draw, as now.
+3. **Where the records live:** on the network object (rebuilt per simulation) or on the vehicle.
+
+**Verification:**
+- Every traversal equals the draw in force when the vehicle entered the edge, to float precision,
+  including those that straddle a redraw; Part 1's measurement repeated shows the bias gone.
+- `stochastic_tt` FALSE: output byte-identical to before the change.
+- Two runs on one seed: byte-identical, apart from the log and the timer columns of
+  `3-0_op-dyn_atts.csv`.
+- Env-driven greedy equals stock greedy on the new code.
+- Unit tests in `tests/test_stochastic_tt_schedule.py`: a vehicle on an edge across a redraw keeps
+  its draw; one entering after the redraw takes the new draw; the record is dropped at the node;
+  two vehicles on one edge do not share a record.
+- Not the byte gate: this changes simulation output, so it joins the one-time re-establishment
+  (After Phase 2, step 1).
+
+**Not in this item.** The other findings of the 2026-11-01 check are separate, each Ritun's
+decision: the hour lookup's `int(round(t / 3600))`, the inclusive peak-window ends, the 10 s offset
+and the skipped redraw at `end_time` in the post-`end_time` tail, the gap between `operator_exp_tt`
+and the hourly means, and group_2's peak CV being lower than its off-peak CV.
+
+---
+
 ### After Phase 2 — Ritun's steps, not work items
 
 In this order:
@@ -3887,7 +3976,7 @@ In this order:
    P2.4's sweep, and run a short training on the corrected simulator to size the weight sweep.
    *(The fix is done -- commit `c3a8f36`, followed by the uniform 600 s redraw schedule; §2.5.
    The rest of this step waits until the remaining simulation changes are in, so that the
-   baselines, gates, sweep and short training are re-run once.)*
+   baselines, gates, sweep and short training are re-run once. P2.21 is one of them.)*
 2. **Reward weight sweep** over `w_pickup`, `w_wait`, `w_reject`, `w_cancel` and `w_decline`,
    with repositioning off, to set the weights for full-length training. Its design — the rule
    for choosing a winner, the validation days being `corpus_val/`'s 12 (P2.17), never the 14
@@ -4168,6 +4257,7 @@ decision point can be added without touching `SDPDPAssignmentEnv`.
 - Multi-agent formulations
 - Charging and depot decisions
 - Any modification to the diffusion cancellation, no-show, or stochastic travel time models
+  *(except P2.21, which Ritun made a work item)*
 - **Anything touching service / PUDO durations.** The mechanism in `TravelerModels.py`,
   `PlanRequest.py`, and `insertion.py` -- boarding drawn per request from the gamma fit,
   alighting from the demand file, the planner on the constant `op_const_boarding_time` (§2.5)
