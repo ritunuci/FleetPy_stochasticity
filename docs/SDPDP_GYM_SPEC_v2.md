@@ -373,6 +373,18 @@ re-established once the remaining simulation changes are in (§8, After Phase 2,
 routing-cache restoration in observation code (§5.2 (b), trap 14) stays: it is now the
 "unnecessary but harmless" case §5.2 (b) anticipated.
 
+**The network data was replaced on 2026-12-30.** It also moves simulation output and joins the
+same re-establishment. `base/edges.csv` keeps its 9,602 edges, distances and base `travel_time`,
+with new hourly means (`hr_0`–`hr_23`) and new peak and off-peak CVs on every edge.
+`operator_exp_tt` went from five folders (07:00, 09:00, 12:00, 16:00, 18:00) to fifteen hourly
+ones, 06:00 to 20:00, each equal to its hour's `hr_` column, so the operator now plans on the
+hourly means the draws are centred on; `network_dynamics.csv` lists them. The 06:00 folder is
+never loaded in the reference scenario, which starts at 07:00. `base/time_stamps.csv` was
+deleted: redraw times come from `sto_tt_update_interval`, and its only remaining reader was the
+unregistered copy `Backup_files_by_Ritun/NetworkBasic.py`. The backup copies of the network
+(`base - Copy/`, `base/*_backup_latest.csv`) and the unused `data/networks/network_dynamics.csv`
+went with it.
+
 ### 2.6 Constructor side effects — the reset problem
 
 `FleetSimulationBase.__init__` does all of this on **every** instantiation:
@@ -664,7 +676,8 @@ off in the reference scenario (`realtime_plot` unset). Outside a simulation run:
 `NetworkTTMatrix` (not this scenario's network type), and a zone preprocessing script
 (`create_rectangle_zones.py` ~161). The correction is therefore expected to have no runtime
 effect; P2.1 makes the byte gate the arbiter. `base - Copy/crs.info` carries the same wrong
-value; nothing loads that directory and it is left alone.
+value; nothing loads that directory and it is left alone. *(`base - Copy/` was deleted on
+2026-12-30 with the other backup copies of the network; §2.5.)*
 
 Two additions from the re-search P2.1 requires, neither of which changes the above:
 
@@ -2242,7 +2255,7 @@ Change `EPSG:32632` to `EPSG:32610` (§2.10). Every other byte of the file stays
 file has no trailing newline and must not gain one. **No `# RL-GYM:` comment** — the file is read raw into `self.crs` and
 handed to pyproj, so a comment line would corrupt it (trap 15). Search the repository again for
 readers of `crs.info` and users of `self.crs`; the list in §2.10 comes from drafting, so report
-any addition. Leave `base - Copy/` alone.
+any addition. Leave `base - Copy/` alone. *(It was deleted on 2026-12-30; §2.5.)*
 
 **How Ritun verifies:** the P1.10 gate, byte for byte; `return_network_bounding_box()` now
 returns the corners (−122.1102, 37.2921) and (−121.9153, 37.4076), each to within 1e-3°. These
@@ -3915,8 +3928,9 @@ on the redraw interval `I` (600 s), for draws shorter than `I`:
 
     E[traversal] − m = E[(m − d) · d] / (2I) = −Var(d) / (2I) = −m² c² / (2I)
 
-That is `m c² / (2I)` faster in relative terms: about **2.4%** for a 30 s edge at CV 0.99 (group_3
-at peak) and 0.4% at CV 0.4. It grows with the edge's mean time. Draws longer than `I` straddle
+That is `m c² / (2I)` faster in relative terms: about **2.0%** for a 30 s edge at CV 0.9 and 1.2%
+at CV 0.7, the two highest CVs in the network data of 2026-12-30 (§2.5). *(Drafted on the earlier
+data: 2.4% at CV 0.99 and 0.4% at CV 0.4.)* It grows with the edge's mean time. Draws longer than `I` straddle
 more than one redraw and are outside this approximation.
 
 **Part 1 — measure it on the current code, before changing anything.**
@@ -3962,7 +3976,11 @@ vehicle entering after a redraw takes the new draw.
 **Not in this item.** The other findings of the 2026-11-01 check are separate, each Ritun's
 decision: the hour lookup's `int(round(t / 3600))`, the inclusive peak-window ends, the 10 s offset
 and the skipped redraw at `end_time` in the post-`end_time` tail, the gap between `operator_exp_tt`
-and the hourly means, and group_2's peak CV being lower than its off-peak CV.
+and the hourly means, and group_2's peak CV being lower than its off-peak CV. *(2026-12-30: the
+new network data (§2.5) closes the gap between `operator_exp_tt` and the hourly means and replaces
+every CV, so the group_2 finding no longer applies as written. With the operator now planning on
+exact hourly means, the hour lookup matters more: `round` moves vehicles onto the next hour's
+mean 20 or 30 minutes before the operator's folder changes.)*
 
 ---
 
