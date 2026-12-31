@@ -5104,3 +5104,62 @@ so this touches the open question about that bound (Ritun, 2026-12-30).
 
 Script and per-seed KPIs: `studies/example_study/results/whatif_no_decline_analysis/`
 (git-ignored); runs in `results/whatif_no_decline_s42` ... `_s51`.
+
+---
+
+## Finding: the diffusion cancellation model's pattern under the committed config — 2026-12-31 07:32 (Ritun's question, not a §8 item)
+
+Nothing in the repository changed.
+
+### How the model works as coded
+
+`BasicRequest_no_show.decision_model`, called each step from
+`FleetSimulationBase._check_request_cancellations_diffusion_model` for accepted riders who are
+waiting and not no-shows. A walk in ticks of `diffusion_model_time_step` (0.05 s), started at the
+request time: `x <- 0.99 x + q(w) + N(0, 5)`. `q(w)` is +1 for an expected wait `w` (planned pickup
+minus request time) up to 700 s, falls linearly to -1 at 1500 s, and is -1 beyond. `w` is read from
+the assigned plan (`PoolingIRSOnly._return_expected_pickup_time`, i.e. `pax_info[0]`) and refreshed
+every `ETA_update_interval` (20 s). The walk stops at +80 (kept, final) or -80 (cancel). Otherwise,
+at `rq_time + max_decision_time` (30 s; in practice 30-40 s, depending on where the request falls
+in its 10 s step), the rider cancels if `x < max_dec_time_def_state_lower_bound` (-7). The walk's
+memory is about 5 s and its stationary SD 15.9 against an asymptotic mean of 100 q.
+
+### The pattern
+
+The model alone (20,000 paths per wait, exactly as coded) gives P(cancel | w) of about 0 up to
+900 s, 2% at 1000 s, 33% at 1100 s, 64% at 1150 s, 87% at 1200 s and about 100% from 1300 s: in
+effect a cut-off at about 1,125 s with a 10-90% band of about 1,050-1,210 s. Riders above
+~1350 s reach -80 within 7-20 s. Nothing that happens after the first ~30-40 s of a wait can cause
+a cancellation.
+
+The 20 reference-day runs on disk (P2.21 Part 1, logit decline; the decline what-if, decline off;
+seeds 42-51 each) match the curve above 1000 s: 1,035 cancellations, every one decided within 30 s
+of the request (median 10.7 s), two thirds by reaching -80 and one third at the deadline.
+
+### A second cause: pickups pushed back within the same step
+
+Demand comes on a 60 s grid, so several requests often share a step. They are handled one by one
+before the cancellation check, and a later request inserted into an earlier rider's vehicle moves
+that rider's planned pickup. Every one of the 293 accepted riders whose expected wait jumped by more
+than 300 s between the quote and the walk had another accepted request after them in the same step
+(median jump ~900 s, up to the 2,092 s wait limit). Riders quoted under 1000 s: 14.4% of those with
+such a follower cancel, against 0.02% of those without. Per day, of 24.5 cancellations under logit,
+13.2 follow such a push and 11.3 come from the quoted wait; with decline off, 15.2 and 63.8. Whether
+this is intended is Ritun's call. The rise of `op_max_wait_time` to 2092 s widened how far a pickup
+can be pushed.
+
+### Correction to the decline open item above
+
+It says riders who accept instead of declining cancel "after a vehicle may already be driving to
+them". Every cancellation is decided within 40 s of the request, so the vehicle has barely started.
+The +247 km with decline off comes mainly from the 36 more riders served (+11% served, +11% km).
+
+### Open
+
+- The same-step pushes: intended or not.
+- Ritun (2026-12-31) does not want the cut-off and the ~40 s decision. He wants realistic ride-
+  pooling cancellation: riders taking longer to decide and reacting to ETA increases and decreases
+  while they wait, modelled with this diffusion model, possibly with the decline model off.
+  A parameter plan is to be agreed before anything changes.
+
+Script and output: `studies/example_study/results/gdm_pattern_analysis/` (git-ignored).
