@@ -279,9 +279,15 @@ above its lower bound, and the retired on/off switches (`stochastic_rider_servic
 `stochastic_rider_service_decline_ramp_model`, `stochastic_rider_service_decline_logit_model`) when
 set.
 
-**Which model: Ritun plans to use `logit` instead of `ramp` going forward, but the decision is not
-final.** Both stay implemented and selectable until it is. The reference config currently selects
-`logit` with `rider_accept_w50 = 1100` and `rider_accept_scale = 200`. The midpoint is the
+**Declines are off in the reference config: `rider_decline_model = none` (P2.23, Ritun's decision
+of 2026-12-31).** Rider decline is not one of the four uncertainties the study is about, and with
+it off every "no" from a rider is a post-match cancellation (P2.25–P2.26 redesign that model).
+`ramp` and `logit` stay implemented and selectable; their parameters stay in the config, unread.
+The rest of this paragraph records how the `logit` values were chosen.
+
+**Which model: Ritun planned to use `logit` instead of `ramp` going forward.** Both stay implemented
+and selectable. Until P2.23 the reference config selected `logit` with `rider_accept_w50 = 1100`
+and `rider_accept_scale = 200`. The midpoint is the
 diffusion cancellation model's neutral wait: `TravelerModels.decision_model` gives an offer quality
 of +1 up to `waiting_time_lower_bound` (700 s), −1 from `waiting_time_upper_bound` (1500 s) and
 zero halfway, at 1100 s, so only riders accepting waits around there or longer can drift to a
@@ -343,11 +349,12 @@ Callers live in `FleetSimulationBase.update_sim_state_fleets` around lines 647
 | Rider no-show | Yes | `BasicRequest_no_show`, `PoolingIRSOnly.sim_veh_no_show_requests_cleanup` |
 | **Service duration at stops** | **Yes — boarding drawn per request, alighting from the data** | **Boarding:** with `draw_stochastic_PU = TRUE`, `BasicRequest_no_show.sample_PU_duration` (`TravelerModels.py`) draws each request's `duration_pudo_boarding` from a gamma fit in minutes (`PU_gamma_dist_shape` 0.800782948, `PU_gamma_dist_loc` 0, `PU_gamma_dist_scale` 1.082305279), times 60 for seconds: mean 52.0 s, median 32.6 s. **Alighting:** `duration_pudo_alighting` still comes from the demand file column `pudo_alighting_duration` (a constant 30 s on `2024-06-20.csv`). Both are carried on `PlanRequest` as `real_duration_boarding` / `real_duration_alighting` and set the stop time vehicles actually spend. With `insertion_with_heterogenous_PUDO_duration = FALSE`, the **planner** assumes the constant `op_const_boarding_time = 300.0` while the **realized** duration is the draw. That planner-versus-reality gap *is* the service duration uncertainty. The draws come from numpy's global stream right after `load_demand_file`'s `np.random.seed(1712 × seed)`, one per request in request-time order: deterministic per (day, seed) and identical for greedy and RL on the same pair, but they shift every later draw on that stream (rider decline, the diffusion term, travel time). A non-empty `column_PUDO_duration_boarding` would take precedence over the draw, so it is left empty. *(Changed after Phase 2, commit `1bcccd1`: boarding came from the demand file column `actual_pudo_boarding_duration` — mean 56 s, range 0–473 s on `2024-06-20.csv`. Ritun replaced it with the gamma draw and retired the data-column version.)* |
 
-Plus rider decline on offer (`rider_decline_model`: `ramp` or `logit`, §2.3) and dynamic fleet size
-(`TimeBasedFS` + `op_act_fs_file`).
+Plus dynamic fleet size (`TimeBasedFS` + `op_act_fs_file`), and rider decline on offer
+(`rider_decline_model`, §2.3), which the reference config has turned off (`none`) since P2.23.
 
 **Do not disable, seed-freeze, or short-circuit any of these.** They are the point of the
-formulation.
+formulation. *(Rider decline is the one exception: Ritun turned it off in P2.23, 2026-12-31. It is
+not one of the four uncertainties of the table above.)*
 
 **Realized travel times stay out of operator routing -- fixed after Phase 2.** Through Phase 2,
 `NetworkBasic._set_stoch_edge_tt` wrote each realized draw into the edge object
@@ -437,9 +444,9 @@ Key parameters:
 | `op_fleet_composition` | **`default_vehtype:12`** |
 | `op_max_wait_time` | **1500.0** |
 | `waiting_time_lower_bound` | 700.0 |
-| `rider_decline_model` | **`logit`** (§2.3; `ramp` still selectable) |
-| `rider_accept_w50` / `rider_accept_scale` | 1100 / 200 (logit only) |
-| `rider_decline_max_wait_time` | 1500.0 (ramp only) |
+| `rider_decline_model` | **`none`** (P2.23; `logit` and `ramp` still selectable, §2.3) |
+| `rider_accept_w50` / `rider_accept_scale` | 1100 / 200 (logit only; unread under `none`) |
+| `rider_decline_max_wait_time` | 1500.0 (ramp only; unread under `none`) |
 | `op_max_detour_time_factor` | 20.0 |
 | `op_const_boarding_time` | 300.0 (planner assumption only, see §2.5) |
 | `no_show_wait_time` | 180.0 |
@@ -452,7 +459,7 @@ resolved internally generate no step (§1), and on the baseline that was about 9
 Under the **ramp** model, because `rider_decline_max_wait_time = 1500` and
 `waiting_time_lower_bound = 700`, the rider-decline window from §2.3 is only 800 s wide: decline
 probability is 0 at an offered wait of 700 s and 1 at 1500 s. The **logit** model, which the
-reference config currently selects, has no such window: with `rider_accept_w50 = 1100` and
+reference config selected until P2.23 turned declines off, has no such window: with `rider_accept_w50 = 1100` and
 `rider_accept_scale = 200` the decline probability is 0.4% at 0 s, 12% at 700 s, 50% at 1100 s and
 88% at 1500 s. Every observation normalizer must read these from `scenario_parameters`.
 
@@ -1163,7 +1170,7 @@ Definitions:
 | `n_pax` | `prq.nr_pax` | raw |
 | `dow_*` (3) | one-hot over the weekday vocabulary (Tue, Wed, Thu) | — |
 | `zone_arrivals_30`, `zone_arrivals_60` | arrivals in the request's zone set | raw count |
-| `zone_declines_30`, `zone_declines_60` | rider declines in the zone set | raw count |
+| `zone_declines_30`, `zone_declines_60` | rider declines in the zone set; 0 under the reference config since P2.23 | raw count |
 | `zone_cancels_30`, `zone_cancels_60` | post-match cancellations in the zone set | raw count |
 
 - The weekday vocabulary comes from P2.6's manifest, never literals. An unknown weekday raises.
@@ -1183,7 +1190,7 @@ Definitions:
 | `arrivals_30`, `arrivals_60` | fleet-wide arrivals in the window — also the anomaly's "observed" |
 | `arrivals_expected_30`, `arrivals_expected_60` | P2.6 baseline mean for this **weekday** at this minute of day (month through P2.17; P2.18) |
 | `arrivals_z_30`, `arrivals_z_60` | `(observed − expected) / max(sd, 1.0)`, `sd` from P2.6 — the spread about that weekday's own curve |
-| `declines_30`, `declines_60` | fleet-wide rider declines |
+| `declines_30`, `declines_60` | fleet-wide rider declines; 0 under the reference config since P2.23 |
 | `cancels_30`, `cancels_60` | fleet-wide post-match cancellations |
 | `wait_gap_30`, `wait_gap_60` | mean of (realized wait − quoted wait) over riders picked up in the window; 0.0 if none; ÷ `wait_normalizer_s` |
 | `active_now`, `active_30`, `active_60` | scheduled active vehicles now, at +30 min and at +60 min, ÷ fleet size |
@@ -1362,6 +1369,11 @@ delays riders already assigned. Once `w_decline > 1`, an offer near 1500 s (decl
 approaching 1) scores below rejection. The implicit ETA threshold of research question 2 is
 therefore partly set by `w_decline / w_reject`, and the sweep should span values on both sides
 of 1.
+
+*(Since P2.23 the reference config has declines off, so `w_decline` never fires and the paragraph
+above applies only if a decline model is selected again. The weight stays in the reward at 0.1, so
+selecting `logit` again needs no code change. With declines off, the implicit ETA threshold is set
+by the wait penalty, the cancellation charge and `w_reject`.)*
 
 All weights come from the env config. Do not hardcode.
 
@@ -4374,7 +4386,9 @@ In this order:
    days come out of the **held-out** 26, so the weight sweep is scored on days no policy has
    trained on. Training days could not serve: a weight setting chosen on days the policy
    trained on is chosen on memorised sample paths.)* Only ratios to `w_pickup` affect the optimal policy,
-   and `VecNormalize` rescales rewards anyway.
+   and `VecNormalize` rescales rewards anyway. *(P2.23, Ritun 2026-12-31: `w_decline` is left out
+   of the sweep while declines are off, since it cannot fire; it comes back if a decline model is
+   selected again.)*
 3. **Planner stop duration.** Ritun may change `op_const_boarding_time` from 300 s to 40–60 s.
    This is his decision; Claude Code does not touch it (§10).
 4. **The arrival baseline's conditioning — settled in P2.18, and this step is closed.**

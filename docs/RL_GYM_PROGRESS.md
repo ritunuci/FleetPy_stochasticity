@@ -5217,3 +5217,98 @@ request data that Ritun considers unreliable:
 - Fit the per-rider curve so that the population still meets the redesign's targets.
 - Consider drawing each rider's tolerance from its own random stream. On the global stream (§2.5),
   one more draw per request shifts every later draw on it, travel time and the diffusion term included.
+
+---
+
+## P2.23 — STARTED 2026-12-31 13:23
+Files I will touch: studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv,
+tests/test_rl_gym_rolling_stats.py, tests/test_rl_gym_env.py, docs/SDPDP_GYM_SPEC_v2.md (§2.3,
+§2.5, §2.8, §5.2, §6, After Phase 2), docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2026-12-31), the first of P2.23–P2.26 (spec `1ad249a`). Decisions taken before
+starting:
+- Asked: `test_all_four_streams_see_events` needs declines; switch its class to `logit` in memory,
+  or assert 0 declines?
+  Ritun: agreed with the suggestion: the test classes that need declines run on a temporary copy of
+  the reference config with only `rider_decline_model` set to `logit`. Besides
+  `TestWiredToARealSimulation` in `tests/test_rl_gym_rolling_stats.py`, this covers the class of
+  `test_the_rolling_counts_match_the_tracker_at_a_real_decision` in `tests/test_rl_gym_env.py`,
+  which would otherwise pass trivially (0 = 0). That file is not in the item's Files list; added here.
+- Asked: drop `w_decline` from the weight sweep?
+  Ritun: agreed: it is left out of the sweep while declines are off, and the weight stays in §6.1 at
+  0.1.
+
+## P2.23 — DONE 2026-12-31 13:44 — awaiting Ritun's verification
+
+Files changed:
+- `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv` — `rider_decline_model`
+  `logit` → `none`. One line; CRLF line endings kept (92 CRLF lines, no final newline, as before).
+  The `logit` and `ramp` parameters stay, unread.
+- `tests/test_rl_gym_rolling_stats.py` — `TestWiredToARealSimulation` now runs on a temporary copy
+  of the reference config with only `rider_decline_model` set to `logit`
+  (`write_reference_config_with_logit_declines`, written under `<tmp>/example_study/scenarios/`
+  because `derive_study_name` reads the study from the path; removed in `tearDownClass`). New
+  test `test_the_copy_differs_from_the_reference_config_only_in_the_decline_model`.
+- `docs/SDPDP_GYM_SPEC_v2.md` — §2.3 (declines off in the reference config; the `logit` paragraph
+  kept as a record), §2.5 (rider decline excepted from "do not disable"), §2.8 (parameter table and
+  the logit sentence below it), §5.2 (`zone_declines_*` and `declines_*` read 0), §6.1 (note:
+  `w_decline` cannot fire, weight stays at 0.1), After Phase 2 step 2 (`w_decline` out of the sweep).
+
+Not changed, against the STARTED entry: `tests/test_rl_gym_env.py`. The STARTED entry said its
+`test_the_rolling_counts_match_the_tracker_at_a_real_decision` would pass trivially (0 = 0) with
+declines off, implying `logit` would fix that. Wrong: the test reads the observation from
+`reset()`, the day's first decision (sim_time 25260), when no rider can have declined under
+either model. Checked: under `logit` the decline count at `reset()` is 0 and the first decline
+appears at step 2 (sim_time 25500). Switching that class would change nothing, so it is left
+alone. Its decline and cancellation checks were already 0 = 0 before P2.23; that is not
+addressed here.
+
+Verification:
+1. Stock greedy on the reference day from the committed config file, no in-memory override,
+   seeds 42–51 (`results/p2_23_s42` … `_s51`): 0 declines on every seed. Against the what-if runs
+   `results/whatif_no_decline_s42` … `_s51` (same key set in memory): `1_user-stats.csv`,
+   `2-0_op-stats.csv`, `2_vehicle_types.csv`, `final_state.csv`, `rl_output_rows.json`,
+   `standard_eval.csv` and `standard_mod-0.0_veh_eval.csv` byte-identical on all ten;
+   `3-0_op-dyn_atts.csv` identical apart from the two timer columns; `00_config.json` identical
+   apart from the scenario name and output path. These are two independent runs per seed, so
+   they also cover "two runs on one seed".
+2. KPI rows (`kpis.kpi_row`), all ten seeds: 445 requests, 445 offers made, 445 accepted,
+   0 declines, decline rate 0.0. Cancellations 71–87 (mean 79.0), served 356–372 (mean 364.0),
+   as in the what-if.
+3. Env-driven greedy on (2024-06-20, 42) (`run_env_greedy_pair`, output in
+   `results/example_depot_time_pool_irsonly_rs_42_2024-06-20_s42_env0_pid7622_ep1`):
+   `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` byte-identical to stock
+   `p2_23_s42`.
+4. `tests.test_rl_gym_rolling_stats`: 41 tests, OK (40 before, 1 new). With
+   `tests.test_rider_decline_model`, `tests.test_rl_gym_reward`, `tests.test_rl_gym_kpis` and
+   `tests.test_rl_gym_env`: 304 tests, 1 failure, 1 skipped. The failure,
+   `test_rl_gym_env.TestObservationContract.test_the_contract_matches_the_committed_artifacts`,
+   asserts `wait_normalizer_s == 1500.0` and gets 2092.0. That comes from `3b0ca40`'s
+   `op_max_wait_time` change (Ritun's open `wait_normalizer_s` question of 2026-12-30), not from
+   P2.23. The asserts before it pass: observation length 129 and the P2.19 layout fingerprint, so
+   turning declines off leaves the observation's shape and contract unchanged.
+
+Not run: the P1.10 gate and the full suite. The gate fails by construction until the one-time
+re-establishment (After Phase 2, step 1), which this change joins.
+
+VERIFY findings:
+- `_check_rider_decline_config` accepts `none` with the `logit` and `ramp` parameters present:
+  matched. Under `none` it checks only that the retired switches are unset; all ten runs loaded.
+- Nothing besides `choose_offer` reads `rider_decline_model`, and nothing assumes a decline:
+  matched for the model key. It is read only in `TravelerModels.py`, by `_rider_decline_model`,
+  which `_check_rider_decline_config` and `_rider_decline_probability` (called from
+  `choose_offer`) use. `kpis.py`'s decline rate is 0.0. Two places pin the pre-change decline
+  counts: `evaluate.py --verify` check 5 expects P1.10's figures (118 declines, 318 accepted, …)
+  and `tests/test_rl_gym.py::test_reward_counts_reconcile_with_the_baseline` reads
+  `docs/baseline_user_stats.csv`. Both already fail by construction. The first is hard-coded, so
+  it needs new figures at the re-establishment, not just new baselines.
+- The spec's claim that code and config are unchanged since the what-if: confirmed by
+  verification 1.
+
+Decisions: the two in the STARTED entry. Not asked, and Ritun's to confirm: leaving
+`tests/test_rl_gym_env.py` alone (above).
+
+Scripts, comparison output and test log: `studies/example_study/results/p2_23_analysis/`
+(git-ignored).
+
+**Stopping here.** No commits made (§0).

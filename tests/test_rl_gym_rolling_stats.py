@@ -8,7 +8,9 @@ verification script, not here -- it needs a 40-second episode with output on.
 """
 
 import os
+import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -17,6 +19,31 @@ from src.rl_gym.reward import RewardTracker, classify_exit  # noqa: E402
 from src.rl_gym.rolling_stats import MAX_WINDOW_S, RollingStatsTracker  # noqa: E402
 
 SCS = os.path.join(os.path.dirname(__file__), "..", "studies", "example_study", "scenarios")
+REFERENCE_CONSTANT_CFG = "constant_config_depot_cali_sc_1.csv"
+
+
+def write_reference_config_with_logit_declines(tmp_dir):
+    """A copy of the reference constant config with only `rider_decline_model` set to `logit`.
+
+    The reference config has declines off (P2.23), but the decline stream still has to be
+    tested in case they come back. The copy sits under `<tmp_dir>/example_study/scenarios/`
+    because `gym_env.derive_study_name` takes the study name from the path, and every
+    directory the simulation uses is built from that name, not from where the config lives.
+    The bytes are copied as they are, so the CRLF line endings and every other value stay.
+    """
+    with open(os.path.join(SCS, REFERENCE_CONSTANT_CFG), "rb") as f:
+        data = f.read()
+    data, n = re.subn(rb"^rider_decline_model,[^\r\n]*(\r?)$", rb"rider_decline_model,logit\1",
+                      data, flags=re.M)
+    if n != 1:
+        raise AssertionError(f"expected one rider_decline_model line in {REFERENCE_CONSTANT_CFG}, "
+                             f"found {n}")
+    out_dir = os.path.join(tmp_dir, "example_study", "scenarios")
+    os.makedirs(out_dir)
+    path = os.path.join(out_dir, REFERENCE_CONSTANT_CFG)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
 
 
 class StubZones:
@@ -433,13 +460,20 @@ class TestTheTrackerSlotIsPerInstanceNotPerClass(unittest.TestCase):
 
 
 class TestWiredToARealSimulation(unittest.TestCase):
+    """The tracker on a real simulation: the reference scenario with `logit` declines.
+
+    Declines are off in the reference config (P2.23), so this class runs on a copy with only
+    `rider_decline_model` set to `logit`; otherwise the decline stream would see no event and
+    `test_all_four_streams_see_events` could not check it.
+    """
 
     @classmethod
     def setUpClass(cls):
         from src.rl_gym.gym_env import SDPDPAssignmentEnv
         from src.rl_gym.policies import greedy_action
+        cls._tmp = tempfile.TemporaryDirectory()
         cls.env = SDPDPAssignmentEnv({
-            "constant_cfg_path": os.path.join(SCS, "constant_config_depot_cali_sc_1.csv"),
+            "constant_cfg_path": write_reference_config_with_logit_declines(cls._tmp.name),
             "scenario_cfg_path": os.path.join(SCS, "example_depot_cali_sc_1.csv"),
             "K": 8, "skip_output": True, "env_id": 0,
         })
@@ -454,6 +488,17 @@ class TestWiredToARealSimulation(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.env.close()
+        cls._tmp.cleanup()
+
+    def test_the_copy_differs_from_the_reference_config_only_in_the_decline_model(self):
+        with open(os.path.join(SCS, REFERENCE_CONSTANT_CFG), "rb") as f:
+            ref = f.read().splitlines(keepends=True)
+        with open(self.env.constant_cfg_path, "rb") as f:
+            copy = f.read().splitlines(keepends=True)
+        self.assertEqual(len(copy), len(ref))
+        diff = [(r, c) for r, c in zip(ref, copy) if r != c]
+        self.assertLessEqual(len(diff), 1)
+        self.assertEqual(self.env.sim.scenario_parameters["rider_decline_model"], "logit")
 
     def test_the_clock_tracks_the_simulation(self):
         self.assertIsNotNone(self.env._stats.now)
