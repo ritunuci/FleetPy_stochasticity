@@ -5059,3 +5059,48 @@ The script, data and logs are copied to `studies/example_study/results/p2_21_par
 (git-ignored, 63 MB; the scratchpad does not survive the session). Re-running
 `python p2_21_part1.py analyze --data <that folder>/data` there reproduces
 `logs/analysis_10_seeds.txt` exactly.
+
+---
+
+## Open item: the rider decline model may have to be turned off — 2026-12-31 06:28 (Ritun's question, not a §8 item)
+
+Ritun asked what turning the decline model off (`rider_decline_model = none`) would do, and keeps
+it as an open item: the decline may have to be turned off. Nothing in the repository changed.
+
+### What was measured
+
+Stock greedy on the reference day (2024-06-20), committed config `3b0ca40` with the decline model
+overridden to `none` in memory only, seeds 42-51; against P2.21 Part 1's runs of the same seeds,
+which use the committed `logit` model. Mean per day, ± SE of the paired difference:
+
+| | logit (committed) | none | change |
+|---|---|---|---|
+| offers accepted | 354.2 | 445.0 | +90.8 ± 1.9 |
+| declines | 90.8 (20.4% of offers) | 0 | -90.8 |
+| served | 327.7 | 364.0 | +36.3 ± 1.9 |
+| post-match cancellations | 24.5 (6.9% of accepted) | 79.0 (17.8%) | +54.5 ± 1.4 |
+| mean wait | 527 s | 554 s | +27 ± 9 s |
+| fleet distance | 2,275 km | 2,522 km | +247 ± 21 km |
+
+Unchanged: 445 requests, every one offered, 0 rejections, 0 no-candidate requests, 2 no-shows.
+Of the ~91 riders a day who decline under `logit`, ~36 are served and ~55 cancel after being
+matched: the diffusion cancellation model takes over from the decline model, after a vehicle may
+already be driving to them. The diffusion model scores every wait above
+`waiting_time_upper_bound` (1500 s) as fully bad, and offers now reach `op_max_wait_time` (2092 s),
+so this touches the open question about that bound (Ritun, 2026-12-30).
+
+### What would move if it is turned off
+
+- Config: `rider_decline_model,none` (the logit parameters then go unread).
+- Spec: §2.5's "Do not disable, seed-freeze, or short-circuit any of these" names rider decline;
+  §2.3; the §5.2 features `declines_30/60` and `zone_declines_30/60`, which become constant zero
+  (the observation length does not change, so the observation contract would not notice); §6's
+  reward, where `w_decline` never fires and research question 2's implicit ETA threshold is "partly
+  set by `w_decline / w_reject`"; and the After Phase 2 weight sweep, which lists `w_decline`.
+- Tests: `test_all_four_streams_see_events` needs at least one decline.
+- The global random stream: `logit` draws on every offer, `none` on none, so every later draw
+  shifts. Simulation output moves, so it joins the one-time re-establishment.
+- Not checked: whether the real service shows declines; the calibration data would tell.
+
+Script and per-seed KPIs: `studies/example_study/results/whatif_no_decline_analysis/`
+(git-ignored); runs in `results/whatif_no_decline_s42` ... `_s51`.
