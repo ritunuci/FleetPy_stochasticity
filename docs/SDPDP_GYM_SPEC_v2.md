@@ -4032,6 +4032,327 @@ the same clock times every day, so a policy could learn it from the time feature
 
 ---
 
+### P2.23 — Turn the rider decline model off
+
+*Added on 2026-12-31 at Ritun's request, after Phase 2. Not started.* The first of four items,
+P2.23–P2.26, that redesign how riders cancel; they run in this order. Background is in the
+progress log, in the entries "Open item: the rider decline model may have to be turned off" and
+"Finding: the diffusion cancellation model's pattern under the committed config" (both
+2026-12-31). It turns off a mechanism that §2.5 says not to disable. Ritun made it a work item, so
+that rule does not apply to it.
+
+**Files** (expected; confirm when starting):
+`studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`,
+`tests/test_rl_gym_rolling_stats.py`; `docs/SDPDP_GYM_SPEC_v2.md` (§2.3, §2.5, §2.8, §5.2, §6,
+After Phase 2), `docs/RL_GYM_PROGRESS.md`
+
+**Why.** Rider decline is not one of the four uncertainties the study is about: travel time,
+service time at stops, no-shows and post-match cancellation. Under `logit` it removes about 91
+riders a day on the reference day before they put any load on the fleet, and it screens out
+the riders most likely to cancel later. With declines off, every "no" from a rider is a
+post-match cancellation, which P2.25 and P2.26 redesign.
+
+**The change.**
+- Config: `rider_decline_model` goes from `logit` to `none`. The `logit` and `ramp` parameters
+  stay in the file, unread. The file's CRLF line endings are kept.
+- Code: none. `none` is already implemented, is the default, and takes no random draw.
+- **The decline machinery stays in place, inert** (Ritun, 2026-12-31). The §5.2 features
+  `declines_30/60` and `zone_declines_30/60` stay in the observation and read zero, so the
+  observation length and contract do not change. `w_decline` stays in §6.1 and never fires.
+  `ramp` and `logit` stay selectable.
+- Spec:
+  - §2.5: "Do not disable, seed-freeze, or short-circuit any of these" no longer covers rider
+    decline, which is off by decision (P2.23).
+  - §2.3: the reference config selects `none`. The paragraph on choosing the `logit` values stays
+    as a record.
+  - §2.8: `rider_decline_model` becomes `none` in the parameter table.
+  - §5.2: the decline features read zero under the reference config.
+  - §6: `w_decline` cannot fire under the reference config, so research question 2's implicit
+    ETA threshold is no longer "partly set by `w_decline / w_reject`".
+- **VERIFY:** `_check_rider_decline_config` accepts `none` while the `logit` and `ramp`
+  parameters are still in the config.
+- **VERIFY:** nothing besides `choose_offer` reads `rider_decline_model`, and nothing assumes
+  that a decline happens. `kpis.py`'s decline rate is 0 / offers made, which is valid.
+- The global random stream: `logit` draws on every offer and `none` on none, so every later draw
+  shifts. Simulation output changes, so the change joins the one-time re-establishment.
+
+**Decisions for Ritun before changing anything:**
+1. **`test_all_four_streams_see_events`** asserts that declines are greater than 0 on the
+   reference config. The test checks the tracker's decline stream, not the config. Recommended:
+   its test class sets `logit` in memory, so the stream stays tested in case declines come back.
+   The alternative is to assert 0 declines.
+2. **The weight sweep** (After Phase 2, step 2) lists `w_decline`, which cannot fire with
+   declines off. Drop it from the sweep, or leave the sweep's design until it is settled.
+
+**Verification:**
+- Reference day, seeds 42–51, stock greedy: 0 declines, and offers accepted equal offers made.
+  The code and the rest of the config have not changed since the what-if of 2026-12-31, which
+  set the same key in memory, so each run must be byte-identical to `whatif_no_decline_s42` …
+  `_s51`, apart from the log and the timer columns of `3-0_op-dyn_atts.csv`.
+- Env-driven greedy equals stock greedy.
+- The test suite passes, `test_all_four_streams_see_events` as decided above.
+- Not the byte gate: this changes simulation output, so it joins the one-time re-establishment
+  (After Phase 2, step 1).
+
+**Commit:** `RL-GYM: turn the rider decline model off in the reference config`
+
+---
+
+### P2.24 — Re-time every vehicle plan every ETA update
+
+*Added on 2026-12-31 at Ritun's request, after Phase 2; the second of P2.23–P2.26. Not started.*
+It changes the expected pickup time the diffusion cancellation model reads, which §10 otherwise
+puts out of scope. Ritun made it a work item, so that line of §10 does not apply to it. It does
+not reroute or reassign anything; §10's "rerouting or reassignment of already-committed plans"
+stays out. Only planned times are recomputed.
+
+**Files** (expected; confirm when starting): `src/FleetSimulationBase.py`, `src/misc/globals.py`,
+`studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`, a new
+`tests/test_plan_retiming.py`; `docs/SDPDP_GYM_SPEC_v2.md` (§2.2, §2.5, §2.8),
+`docs/RL_GYM_PROGRESS.md`
+
+**The problem: a waiting rider's ETA is re-timed only at events.** The ETA is the assigned
+plan's `pax_info[0]` (`PoolingIRSOnly._return_expected_pickup_time`). The plan is re-timed by
+`VehiclePlan.update_tt_and_check_plan` in two cases:
+- when the vehicle finishes a leg or a stop (`receive_status_update` with passed legs);
+- when a request is inserted into that vehicle.
+
+Between those events the time stays fixed. A vehicle running late on a long leg keeps showing
+its riders the old time until it arrives somewhere. `inform_network_travel_time_update` does
+nothing for this operator, so the hourly change of `operator_exp_tt` does not re-time plans
+either. Delays from travel time and stop durations therefore reach riders late and in jumps.
+
+**The fix: switch on FleetPy's existing forced update.** `update_sim_state_fleets(last, next,
+force_update_plan=True)` passes `force_update=True` to every vehicle's `receive_status_update`.
+That calls `VehiclePlan.update_plan` with no passed legs, which re-times the plan from
+`veh_obj.pos` at `sim_time` on the operator's travel times. `move_along_route` updates vehicle
+positions mid-edge every step, so a vehicle behind its plan shows up as late at the next
+re-timing. Nothing passes `True` today.
+- A new key, `retime_plans_on_eta_update`, with a `G_` constant in `globals.py`. Absent means
+  FALSE, which is today's behaviour. When TRUE, `FleetSimulationBase.update_sim_state_fleets`
+  forces the update whenever `next_time` falls on the `ETA_update_interval` grid from
+  `start_time`. Placing it there means both step loops (`ImmediateDecisionsSimulation.step` and
+  `RLImmediateDecisionsSimulation.step`) and the post-`end_time` tail get it from one place.
+- Reference config: `retime_plans_on_eta_update` TRUE, and `ETA_update_interval` from 20 to 10,
+  i.e. every step (Ritun, 2026-12-31: "try 10 s").
+- The step order (§2.2) is unchanged. The fleet update, now with re-timing, comes first and the
+  cancellation check fourth, so riders read the re-timed plan in the same step.
+- The rider, the operator and the agent see one ETA. The quotes for new riders and the §5.2
+  features `lateness_pre`, `lateness_post` and `added_pickup_delay` come from the same plans, now
+  up to date.
+- **VERIFY:** `update_plan` with no passed legs changes only planned times and the feasibility
+  flag, never stops, their order, locks or assignments. Its `keep_time_infeasible` defaults to
+  TRUE (true on 2026-12-31), so a plan whose rider is already late stays assigned.
+- **VERIFY:** on the forced path, `PoolingIRSOnly.receive_status_update` changes no state other
+  than `pos_veh_dict`, which it already updates every step.
+- **VERIFY:** re-timing draws no random number, so the global stream does not move.
+
+**Effects to measure and report.** Reference day, seeds 42–51, stock greedy, against P2.23's
+runs:
+- runtime per episode;
+- how ETAs move: per waiting rider, the number and size of ETA changes, and how many are seen
+  before the vehicle's next stop;
+- the operator's behaviour: offered waits, rejections and no-candidate requests, served riders,
+  mean wait, fleet km. Insertions that would make a late vehicle later are expected to be
+  refused sooner;
+- cancellations under the current diffusion model. A small effect is expected, since it
+  decides within about 40 s of the request.
+
+**Decision for Ritun:** if runtime is too high, re-time every 20 or 30 s instead. That is config
+only.
+
+**Verification:**
+- Unit tests in `tests/test_plan_retiming.py`. A vehicle held on an edge: with the switch on,
+  its waiting riders' planned pickup rises at each re-timing; with it off, the time stays fixed
+  until the leg ends. With the switch on, a plan's stops, order and assignments are unchanged.
+- Switch absent or FALSE: output byte-identical to P2.23's code, in both step loops.
+- Two runs on one seed: byte-identical, apart from the log and the timer columns of
+  `3-0_op-dyn_atts.csv`. Env-driven greedy equals stock greedy.
+- Not the byte gate (After Phase 2, step 1).
+
+**Commit:** `RL-GYM: re-time every vehicle plan from its position at each ETA update`
+
+---
+
+### P2.25 — Diffusion model on the remaining wait, with a broken-promise term
+
+*Added on 2026-12-31 at Ritun's request, after Phase 2; the third of P2.23–P2.26. Not started.*
+It modifies the diffusion cancellation model, which §10 otherwise puts out of scope. Ritun made
+it a work item, so that line of §10 does not apply to it.
+
+**Files** (expected; confirm when starting): `src/demand/TravelerModels.py`
+(`RequestBase.decision_model`, the per-rider record), `src/FleetSimulationBase.py`
+(`_check_request_cancellations_diffusion_model`), `src/misc/globals.py`, a new
+`tests/test_diffusion_model.py`; `docs/SDPDP_GYM_SPEC_v2.md` (§2.5), `docs/RL_GYM_PROGRESS.md`
+
+**The model now** (progress log, 2026-12-31). The rider judges `w` = planned pickup − request
+time, and each 0.05 s tick does `x ← ρx + q(w) + N(0, σ²)`. Reaching +80 keeps the ride for
+good; reaching −80 cancels it. A deadline 30 s after the request cancels the ride if
+`x < −7`. Every decision falls within 30–40 s of the request, nothing later in the wait can
+cause a cancellation, and the result is in effect a cut-off at about 1,125 s.
+
+**The revised model** (agreed with Ritun, 2026-12-31). It runs for each accepted rider who is
+waiting and is not a no-show, from the request until boarding starts:
+
+```
+fixed at the quote:        P_q  = rq_time + quoted wait
+read at each ETA update:   P(t) = planned pickup in the assigned plan (re-timed, P2.24)
+every tick of dt:
+  R = max(0, P(t) − t)          remaining wait, t being the tick's own time
+  L = max(0, P(t) − P_q)        lateness against the quote
+  W = R + β·L                   effective wait
+  q = q(W)                      +1 up to w1, linear to −1 at w2, −1 beyond (shape unchanged)
+  x ← ρ·x + q + ε,  ε ~ N(0, σ²),  x = 0 at the request
+  cancel when x ≤ θ
+```
+
+- **No credit for early pickups.** Below the quote, `L = 0` and only the shorter wait counts.
+- **Lateness is current.** It is measured against the original quote at every tick, so a
+  vehicle that makes up time also removes the penalty. Riders react to decreases as well as
+  increases.
+- **No final keep and no deadline.** The rider reconsiders until boarding starts, and
+  `x ≤ θ` is the only way the walk ends early.
+- Unchanged: the walk still computes the ticks of the coming step at the step's start, and the
+  noise still draws from the global stream (Ritun, 2026-12-31).
+- The quote is the rider's own offer, `t_wait` (`G_OFFER_WAIT`). **VERIFY:** for every accepted
+  rider it equals the operator-side quote that `observers.quoted_pickup_time` reads
+  (`prq.offer.offered_waiting_time`), so the rider and the agent's lateness features use one
+  promise.
+
+**Config.** New keys get `G_` constants. Absent, they reproduce today's model draw for draw:
+- `gdm_wait_measure`: `total` (the default, today's `planned pickup − rq_time`) or `remaining`.
+- `gdm_broken_promise_weight` (β ≥ 0): defaults to 0.
+- `decision_threshold_upper` and `max_decision_time`: absent or empty means off, i.e. no final
+  keep and no deadline, so `max_dec_time_def_state_lower_bound` goes unread. When set, they
+  behave as now.
+- Refused at demand load, as `_check_rider_decline_config` does for declines: an unknown wait
+  measure, and a β that is negative or not a number.
+
+**Records.** Each rider's quoted pickup, largest lateness and effective wait at the decision are
+added to `1_user-stats.csv`, so the fit can see what drove each cancellation.
+- **VERIFY:** no reader of `1_user-stats.csv` (`kpis.py`, `output_integrity`, `evaluate.py`,
+  `callbacks.py`) requires an exact set of columns.
+- §5.2's rule stands: no observer reads these or any other diffusion-model attribute.
+
+**Decision for Ritun before code:** refuse `gdm_wait_measure = remaining` unless
+`retime_plans_on_eta_update` is TRUE. With out-of-date ETAs, a late vehicle shows a pickup time
+already past, which reads as no wait left. Recommended.
+
+**Verification:**
+- Unit tests in `tests/test_diffusion_model.py`. They call `decision_model` directly on scripted
+  ETA paths with a fixed seed:
+  - new keys absent: the same state path and decision as the previous code, draw for draw;
+  - `remaining` with an unchanged ETA: `W` falls by `dt` per tick and is 0 at pickup;
+  - an ETA above the quote adds `β·L`, one below the quote adds nothing, and a recovered delay
+    lowers `W`;
+  - with no final keep, a rider whose state passed +80 still cancels after a large ETA rise;
+    with no deadline, the walk continues past 30 s;
+  - on paired seeds, a larger delay never lowers the chance of cancelling;
+  - the config refusals.
+- New keys absent: reference-day output byte-identical to P2.24's code. Two runs on one seed are
+  byte-identical, and env-driven greedy equals stock greedy.
+- The reference config does not switch to the new model in this item, because unfitted
+  parameters mean nothing. P2.26 switches it.
+- Not the byte gate (After Phase 2, step 1).
+
+**Commit:** `RL-GYM: diffusion model on the remaining wait, with a broken-promise term`
+
+---
+
+### P2.26 — Fit the diffusion model to design targets, and test it across demand levels
+
+*Added on 2026-12-31 at Ritun's request, after Phase 2; the last of P2.23–P2.26. Not started.*
+It changes the diffusion cancellation model's parameters, which §10 otherwise puts out of scope.
+Ritun made it a work item, so that line of §10 does not apply to it.
+
+**Files** (expected; confirm when starting):
+`studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`, a fitting script (see
+decision 1); `docs/SDPDP_GYM_SPEC_v2.md` (§2.3, §2.5, §2.8, the stale references to the old wait
+bounds), `docs/RL_GYM_PROGRESS.md`
+
+**These are design targets, not a calibration** (Ritun, 2026-12-31). Ritun considers the real
+cancellation data in `calibration_project` unreliable. The simulator need not match the real
+service, but it must be reasonable, so that all four uncertainties show. The decision should
+depend strongly on the wait and on changes in it, without becoming a fixed cut-off.
+
+1. **ETA never changes**: the chance of cancelling before pickup.
+
+   | Quoted wait (min) | 5 | 10 | 15 | 20 | 25 | 30 | 35 |
+   |---|---|---|---|---|---|---|---|
+   | Cancel | ≤ 1% | 3% | 10% | 30% | 65% | 90% | 97% |
+
+2. **Timing, ETA never changes:** median 3–5 min from the quote to the cancellation; at most 10%
+   of cancellations within the first minute; at most 5% in the last 2 minutes before pickup.
+3. **Broken promise.** A rider quoted 10 min whose ETA rises 10 min at minute 3: about 55% cancel
+   (against 30% for a 20-min quote), median 2–4 min after the rise. With a 5-min rise at minute
+   3: about 20% (against 10% for a 15-min quote).
+4. **Improvement.** A rider quoted 25 min whose ETA falls to 15 min at minute 2: at most 20%
+   cancel, counting those who cancelled before the fall.
+5. **Whole system.** Reference day, declines off, stock greedy, 10 seeds: 10–20% of accepted
+   riders cancel. As a check, at least a quarter of cancellations come after an ETA rise of 3 min
+   or more since the quote.
+
+A target is met within 3 percentage points, or 1 point where the target is 5% or less. If no
+parameter set meets them all, report the closest set and which targets conflict; Ritun decides.
+
+**Fitted:** `waiting_time_lower_bound` (w1), `waiting_time_upper_bound` (w2),
+`decision_feedback_rate` (ρ), `random_term_variance` (σ²), `decision_threshold_lower` (θ) and
+`gdm_broken_promise_weight` (β). **Fixed:** `diffusion_model_time_step` 1 s,
+`gdm_wait_measure = remaining`, no upper threshold and no deadline, and P2.24's re-timing every
+10 s. `waiting_time_upper_bound` becomes a fitted model parameter, no longer tied to
+`op_max_wait_time`, which settles one of Ritun's two questions of 2026-12-30.
+
+**Step 1, offline.** Run the walk alone, as P2.25 codes it, on scripted ETA paths for targets
+1–4, with 20,000 paths per scenario. A vectorised copy is allowed if it is first shown to match
+`decision_model` draw for draw on a sample.
+
+**Step 2, reference day.** Switch the reference config to the fitted model. Run stock greedy
+over 10 seeds and report:
+- target 5;
+- the chance of cancelling by offered wait in the simulation, against step 1's curve;
+- the timing of cancellations;
+- the share of cancellations that follow an ETA rise, and the share that follow a same-step push;
+- served riders, mean wait and fleet km, against P2.24's runs.
+
+**Step 3, demand variation** (Ritun, 2026-12-31: the final model is tested beyond the reference
+day). Only training days are used, so the 12 validation and 14 test days (P2.17) stay untouched:
+
+| Day | Weekday | Requests | In the training corpus |
+|---|---|---|---|
+| 2024-04-16 | Tue | 356 | quietest |
+| 2024-01-09 | Tue | 406 | 10th percentile |
+| 2024-09-18 | Wed | 456 | median |
+| 2024-10-31 | Thu | 554 | 90th percentile |
+| 2024-06-06 | Thu | 634 | busiest |
+
+Run 10 seeds each, stock greedy, declines off. Per day, report:
+- the cancellation share against demand;
+- what drives the cancellations: the quoted wait, delays after the quote, or same-step pushes;
+- served riders, mean wait and fleet km.
+
+The model needs a change if the share runs away on busy days (well over 20%), almost vanishes
+on quiet days, or does not rise with demand. Report and stop: Ritun decides whether the model
+needs changes.
+- **VERIFY:** how stock greedy loads a `corpus/` day (P2.4's sweep did it).
+
+**Decisions for Ritun before starting:**
+1. **The fitting script:** commit it under `dev/`, since it sets reference values, or keep it
+   git-ignored with its data like P2.21 Part 1. Recommended: commit it.
+2. **`wait_normalizer_s`** stays open (2026-12-30). It should be set before any training on the
+   new behaviour, but this item does not need it.
+
+**Verification:**
+- The targets table, fitted against target, and the per-day table.
+- Two runs on one seed: byte-identical. Env-driven greedy equals stock greedy.
+- Not the byte gate (After Phase 2, step 1).
+
+**Not in this item: rider-to-rider differences.** Each rider's own tolerance is on hold (progress
+log, "Open item: rider-to-rider differences in the cancellation model, on hold", 2026-12-31).
+
+**Commit:** `RL-GYM: fit the diffusion cancellation model to design targets`
+
+---
+
 ### After Phase 2 — Ritun's steps, not work items
 
 In this order:
@@ -4042,7 +4363,7 @@ In this order:
    P2.4's sweep, and run a short training on the corrected simulator to size the weight sweep.
    *(The fix is done -- commit `c3a8f36`, followed by the uniform 600 s redraw schedule; §2.5.
    The rest of this step waits until the remaining simulation changes are in, so that the
-   baselines, gates, sweep and short training are re-run once. P2.21 and P2.22 are two of them.)*
+   baselines, gates, sweep and short training are re-run once. P2.21 to P2.26 are among them.)*
 2. **Reward weight sweep** over `w_pickup`, `w_wait`, `w_reject`, `w_cancel` and `w_decline`,
    with repositioning off, to set the weights for full-length training. Its design — the rule
    for choosing a winner, the validation days being `corpus_val/`'s 12 (P2.17), never the 14
@@ -4323,7 +4644,7 @@ decision point can be added without touching `SDPDPAssignmentEnv`.
 - Multi-agent formulations
 - Charging and depot decisions
 - Any modification to the diffusion cancellation, no-show, or stochastic travel time models
-  *(except P2.21 and P2.22, which Ritun made work items)*
+  *(except P2.21, P2.22 and P2.24–P2.26, which Ritun made work items)*
 - **Anything touching service / PUDO durations.** The mechanism in `TravelerModels.py`,
   `PlanRequest.py`, and `insertion.py` -- boarding drawn per request from the gamma fit,
   alighting from the demand file, the planner on the constant `op_const_boarding_time` (§2.5)
