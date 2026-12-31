@@ -5312,3 +5312,175 @@ Scripts, comparison output and test log: `studies/example_study/results/p2_23_an
 (git-ignored).
 
 **Stopping here.** No commits made (§0).
+
+---
+
+## P2.24 — STARTED 2026-12-31 13:48
+Files I will touch: src/FleetSimulationBase.py, src/misc/globals.py,
+studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv, tests/test_plan_retiming.py
+(new), docs/SDPDP_GYM_SPEC_v2.md (§2.2, §2.5, §2.8), docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2026-12-31), the second of P2.23–P2.26. P2.23 is committed (`01167f6`).
+Re-time every vehicle plan from the vehicle's position at each ETA update, every 10 s, through
+FleetPy's existing forced plan update.
+
+## P2.24 — PAUSED 2026-12-31 13:55 — a VERIFY item differed; awaiting Ritun's decision
+
+No code changed. The spec's VERIFY line "`update_plan` with no passed legs changes only planned
+times and the feasibility flag, never stops, their order, locks or assignments" **DIFFERED**:
+- `VehiclePlan.update_plan` step 2 can lock the first stop (`set_locked(True)`, when the
+  vehicle's current leg is locked and ends there) and set its start time
+  (`set_started_at(veh_obj.cl_start_time)`, during a stop process).
+- `update_tt_and_check_plan` with `keep_feasible=True` (what `update_plan` passes by default)
+  sets `infeasible_locked` on every stop up to the last infeasible one whenever the re-timed plan
+  breaks a latest-pickup time or capacity. Nothing ever clears it, and
+  `insertion.insert_prq_in_selected_veh_list`'s loop skips placing a new pickup before such a
+  stop.
+
+These are what happens today at leg ends, boarding starts and insertions; forced re-timing would
+do it every 10 s.
+
+Measured before any change (probe forcing the update every step, reference day, seed 42, against
+an unforced run of the same seed; `studies/example_study/results/p2_24_analysis/`):
+- 52,416 update calls with no passed legs (6 in the unforced run). Stops or their order changed:
+  0. numpy's global random state moved: 0. `structural_feasible` turned False: 0. First stop
+  locked: 4. Stop start time set: 51. Plan returned time-infeasible: 2,691.
+- Stops newly infeasible-locked: 91 (31 by the forced calls, 60 at leg ends), against 89 in the
+  unforced run, all at leg ends. The two runs diverge after the first forced update, so this
+  compares orders of magnitude, not pairs.
+- Waiting riders' planned pickup moved 17,727 times on forced updates: 56% later, 44% earlier,
+  median +0.3 s, 90% within -8.7 s and +6.4 s per update, extremes -275 s and +265 s.
+
+The other two VERIFY items, by reading: `RLPoolingIRSOnly` does not override
+`receive_status_update`, and `PoolingIRSOnly`'s override adds only the `pos_veh_dict` append,
+which runs every step already; matched. Re-timing draws no random number: matched (above).
+
+*Correction to the entry above: the loop that skips infeasible-locked stops is in
+`insertion.simple_insert`, not `insert_prq_in_selected_veh_list`.*
+
+### P2.24 pause, addendum 2026-12-31 14:16: what causes the infeasible locks
+
+Ritun asked whether a higher `op_max_wait_time` later (the operator always finding a vehicle,
+rejection left to the agent) would change the choice. For this operator a stop is
+infeasible-locked when the re-timed plan breaks one of three limits:
+- a pickup after `rq_time + op_max_wait_time` (`PlanRequest.t_pu_latest`; nothing in this
+  operator tightens it after the offer: `_lock_vid_rid_pickup` is never called);
+- a drop-off after the rider's pickup + `max_trip_time` = (100 + `op_max_detour_time_factor`)/100
+  × (direct travel time + boarding time), i.e. 1.45 × at the committed 45;
+- capacity.
+
+The same probe, now classifying each lock (seed 42; `p2_24_analysis/probe2_*`):
+
+| | pickup window | ride-time limit | total |
+|---|---|---|---|
+| today (all at leg ends) | 1 | 88 | 89 |
+| forced every step: forced updates | 6 | 25 | 31 |
+| forced every step: leg ends | 0 | 60 | 60 |
+
+Almost every lock comes from the ride-time limit. A higher `op_max_wait_time` would remove the
+pickup-window locks under either option, but not the ride-time ones, so it barely changes the
+comparison.
+
+### P2.24 pause, addendum 2026-12-31 14:32: extra locks under option 1, ten seeds
+
+Ritun asked for the probe that decides between option 1 (forced update every 10 s, which also sets
+infeasible locks) and option 2 (times refreshed every 10 s, locks only where today's code sets
+them). `p2_24_analysis/probe_extra_locks.py`, run as option 1 on the reference day, seeds 42–51,
+stock greedy. Every keep-feasible re-timing that today's code also makes (status update with
+passed legs, the forced update at a boarding or alighting start, `assign_vehicle_plan`, fleet
+sizing) tags the stops it would lock. A lock without the tag is one option 2 would not have at
+that moment. Each `simple_insert` call counts the pickup positions it skips because of an
+infeasible lock.
+
+Found along the way: `PlanStop.copy()` does not copy `infeasible_locked`, so every newly
+assigned plan (a copy) starts without locks, and `assign_vehicle_plan` re-applies them only if
+the new plan is still infeasible. A lock lasts until the vehicle's next assignment or until its
+stop is done, not for good as the pause entry said.
+
+Mean per day over ten seeds (per-seed values in `lockprobe_s*.json`):
+- 5,340 insertion searches (vehicle × request).
+- Stops newly locked: 41.3 by option 1's extra re-timings, 38.0 by today's re-timings.
+- Pickup positions skipped because of a lock option 2 would not have had: 81.1 on plans that were
+  late at that moment (harmless: every insertion into a late plan fails anyway), and **31.3 on
+  plans that were on time (seeds: 3–56), in 22.0 searches for 21.8 of the 445 requests**. Those
+  are the insertions option 1 may block; an upper bound, since a skipped position can be
+  infeasible for other reasons.
+- For comparison, positions skipped on on-time plans because of locks both options set: 45.6.
+
+Not measured: the effect on served riders, waits or cancellations. That needs option 2 built and
+compared, and the runs would be unpaired.
+
+### P2.24 pause, addendum 2026-12-31 14:43: how stale riders' ETAs are today
+
+Ritun asked whether re-timing is needed at all, or whether today's plan updates (leg ends, boarding
+starts, insertions) are enough. Measured on today's code, unchanged
+(`p2_24_analysis/probe_staleness.py`, stock greedy, reference day, seeds 42–51). At every step,
+just before the cancellation check, a copy of each vehicle's plan is re-timed from the vehicle's
+position; for each waiting rider the gap between that fresh pickup time and the stored one is
+recorded. One record is one 10 s step of waiting. The real plans are untouched: each run's
+`1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` are byte-identical to
+`p2_23_s<seed>`.
+
+Means over ten seeds (per-seed values in `stale_s*.json`), about 20,500 waiting steps a day for
+443 riders:
+- Gap, fresh minus stored: median 0 s, middle half -10 to +15 s, 90% within -54 to +90 s, 98%
+  within -102 to +187 s; mean +6.6 s; later in 47% of steps, earlier in the rest.
+- Share of waiting time with the stored ETA more than 1 min off: 12.8%; more than 2 min: 3.7%;
+  more than 5 min: 0.2%.
+- Per rider, the largest gap during the wait: median 37 s; over 1 min for 139 riders a day (31%),
+  over 2 min for 43 (10%), over 5 min for about 2.
+- Stored pickup already in the past (overdue): 3.4% of waiting time; by a median of 34 s, 95th
+  percentile 3 min, 99th 5 min.
+- A rider's stored pickup changes every 62 s at the median (75th percentile 3.3 min, 95th
+  7.8 min). The estimate of "about every 5 minutes" given to Ritun before this measurement was too
+  pessimistic.
+
+## P2.24 — DROPPED 2026-12-31 14:55 — Ritun's decision
+
+- Asked: drop P2.24 and keep today's plan updates (leg ends, boarding starts, insertions), now
+  that the staleness measurement shows riders' ETAs are within 1 min of a fresh re-timing for 87%
+  of waiting time and within 2 min for 96%?
+  Ritun: yes, drop it and make the edits.
+
+No code or config was changed by P2.24. The only changes are this log, the spec, and the
+git-ignored probe folder `studies/example_study/results/p2_24_analysis/`, which holds the three
+probes and their per-seed output. It also left six probe run folders in `results/`:
+`p2_24_probe_s42`, `p2_24_probe_s42_unforced`, `p2_24_lockprobe_s42` … `_s51`,
+`p2_24_stale_s42` … `_s51`.
+
+Spec edits (`docs/SDPDP_GYM_SPEC_v2.md`):
+- P2.24's heading says "DROPPED by Ritun; do not start", with a paragraph on why (the VERIFY that
+  did not hold, the measurements, the overdue gap). The original text is kept as a record.
+- P2.25 gains the **overdue rule**, Ritun's decision of 2026-12-31: the rider's ETA is
+  `E = max(planned pickup, now)`, with `R = E − t` and `L = max(0, E − P_q)`. A vehicle whose
+  stored pickup has passed therefore shows no wait left but growing lateness. Also new: a note
+  that the ETA is today's plan time, with the measurement, and a unit test for an overdue vehicle.
+  Its proposed refusal of `remaining` without re-timing is replaced. Byte-identity is now
+  checked against P2.23's code, not P2.24's. Under `gdm_wait_measure = total` (the default) the
+  wait is read as today, without the overdue rule; `L` uses `E` but counts only when β > 0, so
+  the defaults stay draw for draw.
+- P2.26: "P2.24's re-timing every 10 s" is out of the fixed settings, and step 1's scripted paths
+  are to include the stepwise updates riders see. A new decision 3 is `ETA_update_interval`
+  (10 s recommended, against 20 s now). Ritun's "try 10 s" was about P2.24's re-timing, so this
+  is not settled. Its comparison runs are P2.23's.
+- P2.23's, P2.25's and P2.26's headers note that P2.24 was dropped. After Phase 2 step 1 and the
+  §10 exception no longer name P2.24.
+
+*Correction to the entry above: the probe run folders number 22, not six: `p2_24_probe_s42`,
+`p2_24_probe_s42_unforced`, `p2_24_lockprobe_s42` … `_s51` (ten) and `p2_24_stale_s42` … `_s51`
+(ten). P2.23's env-driven run folder,
+`example_depot_time_pool_irsonly_rs_42_2024-06-20_s42_env0_pid7622_ep1`, is also still there.*
+
+### After the P2.24 drop — 2026-12-31 15:02
+
+- Asked: `ETA_update_interval` for P2.26 (decision 3): 10 s or 20 s?
+  Ritun: 10 s is fine. Spec P2.26 decision 3 now reads "decided, 10 s"; the config moves in P2.26.
+- Asked: delete the probe run folders?
+  Ritun: if it is safe. Deleted by exact name, 23 folders: `p2_24_probe_s42`,
+  `p2_24_probe_s42_unforced`, `p2_24_lockprobe_s42` … `_s51`, `p2_24_stale_s42` … `_s51`, and
+  P2.23's env-driven run `example_depot_time_pool_irsonly_rs_42_2024-06-20_s42_env0_pid7622_ep1`.
+  Each one's `00_config.json` named its own folder, and no kept script reads them. Kept:
+  `p2_24_analysis/` (probes and per-seed results), `p2_23_analysis/`, and P2.23's
+  `p2_23_s42` … `_s51`, which P2.25 compares against byte for byte. The reference run's folder
+  lists the same files before and after. Older env-driven folders from earlier sessions were not
+  touched.
