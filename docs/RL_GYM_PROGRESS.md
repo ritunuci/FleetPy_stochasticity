@@ -5163,3 +5163,57 @@ The +247 km with decline off comes mainly from the 36 more riders served (+11% s
   A parameter plan is to be agreed before anything changes.
 
 Script and output: `studies/example_study/results/gdm_pattern_analysis/` (git-ignored).
+
+---
+
+## Open item: rider-to-rider differences in the cancellation model, on hold — 2026-12-31 12:02 (Ritun's decision, not a §8 item)
+
+Raised while planning the diffusion-model redesign (finding above). Ritun keeps it on hold and will
+come back to it later. Nothing in the repository changed.
+
+### What it is
+
+Every rider shares one set of diffusion-model parameters: wait bounds, thresholds, feedback rate,
+noise variance, and in the redesign the broken-promise weight. Two riders with the same ETA path
+differ only through the noise term. The option is to draw each rider's own tolerance when they book,
+for example a shift of the wait bounds or their own lower threshold, so that some riders are patient
+and others impatient.
+
+### Why it is on hold
+
+- It flattens the population's response. Mixing tolerances turns each rider's steep response into a
+  gentler one across riders, against the steep wait sensitivity Ritun chose for the redesign. The
+  per-rider curve would have to be fitted steeper to compensate.
+- Differences hidden from the agent only add noise to outcomes. None of the 12 candidate features
+  (§5.2, `CandidateObserver`) describes the rider, so the agent cannot act on them: results get
+  noisier and need more seeds, with nothing new to learn. The one learnable effect, that riders who
+  stay through a long wait are probably the patient ones, needs each pending rider's time waited,
+  which the agent does not see.
+- Differences linked to something the agent observes (for example, short-trip riders less patient)
+  give RL a lever greedy does not use: pick up the impatient riders first. That needs a new feature,
+  an observation-contract change that refuses existing checkpoints, and it is a modelling assumption
+  rather than a measurement.
+- The redesign is easier to verify when every rider follows one rule.
+
+### What suggests riders differ
+
+From `calibration_project` (branch `hazard-recalibration`, `docs/real_cancellations.md` §5), 2024
+request data that Ritun considers unreliable:
+
+- Riders with 3 or more cancellations in their first 10 accepted requests cancel 12.9% of later
+  ones, against 5.0% for riders with none.
+- Trips under 1 mile (straight line) are cancelled 10.0% of the time, against 6.5% at 3 miles or more.
+- Wheelchair riders cancel 5.6% against 7.6%, although their median wait is almost twice as long
+  (24 against 13 min).
+
+### When to come back to it
+
+- RL learns the redesigned, uniform model easily and a harder test is wanted, or
+- a reader of the results asks about rider variety.
+
+### If it is taken up
+
+- Link the differences to an attribute the agent observes, and add that feature in the same item.
+- Fit the per-rider curve so that the population still meets the redesign's targets.
+- Consider drawing each rider's tolerance from its own random stream. On the global stream (§2.5),
+  one more draw per request shifts every later draw on it, travel time and the diffusion term included.
