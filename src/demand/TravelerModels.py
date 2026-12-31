@@ -37,6 +37,67 @@ def offer_str(rq_offer):
     return ", ".join(["{}:{}".format(k, str(v)) for k, v in rq_offer.items()])
 
 
+# RL-GYM: P2.25 -- the revised diffusion cancellation model (spec §8, P2.25). The three helpers are module-level and
+# pure, so they can be tested without a request or a simulation.
+#: values of G_GDM_WAIT_MEASURE. "total" (the default) is today's planned pickup minus request time, read as it is;
+#: "remaining" is the rider's ETA minus now, under the overdue rule
+GDM_WAIT_MEASURES = ("total", "remaining")
+
+
+def gdm_config(scenario_parameters):
+    """The revised diffusion model's settings, `(wait measure, broken-promise weight)`, checked.
+
+    Absent or empty keys give `("total", 0)`: today's model, draw for draw. Refused, with the key named: an unknown
+    wait measure, and a weight that is not a finite number or is negative. Called from `RequestBase.__init__`, so a
+    bad configuration fails while the demand is loaded rather than at the first cancellation check.
+    """
+    measure = scenario_parameters.get(G_GDM_WAIT_MEASURE)
+    measure = "total" if measure is None else str(measure).strip().lower()
+    if measure not in GDM_WAIT_MEASURES:
+        raise ValueError(f"ERROR: {G_GDM_WAIT_MEASURE} is {scenario_parameters.get(G_GDM_WAIT_MEASURE)!r}, but it "
+                         f"has to be one of {GDM_WAIT_MEASURES}!")
+    beta = scenario_parameters.get(G_GDM_BROKEN_PROMISE_WEIGHT)
+    if beta is None:
+        beta = 0
+    elif not _is_real_number(beta) or not np.isfinite(beta) or beta < 0:
+        raise ValueError(f"ERROR: {G_GDM_BROKEN_PROMISE_WEIGHT} has to be a number >= 0, but it is {beta!r}!")
+    return measure, beta
+
+
+def gdm_effective_wait(measure, beta, tick_time, total_wait, planned_pickup, quoted_pickup):
+    """The wait a rider judges at `tick_time`, and their lateness against the quote: `(effective wait, lateness)`.
+
+    - The rider's ETA is `max(planned_pickup, tick_time)`, the overdue rule. A stored pickup that has already passed
+      reads as "now": no wait left, but the lateness keeps growing with the clock.
+    - lateness = `max(0, ETA - quoted_pickup)`: no credit for an early pickup, and current, so a vehicle that makes up
+      time also removes the penalty.
+    - wait = `ETA - tick_time` under "remaining"; under "total", `total_wait` as it is (planned pickup - request time).
+    - effective wait = wait + beta * lateness.
+
+    Under "total" with beta 0 this returns `(total_wait, None)` and reads nothing else: today's model.
+    """
+    if measure == "total" and not beta:
+        return total_wait, None
+    eta = max(planned_pickup, tick_time)
+    lateness = max(0.0, eta - quoted_pickup)
+    wait = eta - tick_time if measure == "remaining" else total_wait
+    return wait + beta * lateness, lateness
+
+
+def gdm_offer_quality(wait, lower_bound, upper_bound):
+    """+1 up to `lower_bound`, linear to -1 at `upper_bound`, -1 beyond.
+
+    Exactly the expression `decision_model` has always used, moved here unchanged, so that the quality can be
+    evaluated at every tick.
+    """
+    if wait <= lower_bound:
+        return 1
+    elif wait > lower_bound and wait <= upper_bound:
+        return 1-2*((wait - lower_bound)/(upper_bound - lower_bound))
+    else:
+        return -1
+
+
 # -------------------------------------------------------------------------------------------------------------------- #
 # Traveler Model Classes
 # ----------------------
@@ -89,6 +150,15 @@ class RequestBase(metaclass=ABCMeta):
         self.expected_pickup_time_calculated = False    # Ritun added for diffusion model
         self.ETA_update_time_stamp = self.rq_time    # Ritun added for diffusion model
         self.ETA_update_flag = False            # Ritun added for diffusion model
+        # RL-GYM: P2.25 -- the revised diffusion model: its settings (checked here, at demand load) and its records.
+        # gdm_revised is False under the defaults, which then write exactly today's columns.
+        self.gdm_wait_measure, self.gdm_broken_promise_weight = gdm_config(scenario_parameters)
+        self.gdm_revised = self.gdm_wait_measure == "remaining" or self.gdm_broken_promise_weight > 0
+        self.gdm_quoted_pickup_time = None          # rq_time + the quoted wait, fixed at the first walk step
+        self.gdm_max_lateness = None                # largest lateness against the quote seen while waiting
+        self.gdm_effective_wait = None              # at the latest tick
+        self.gdm_effective_wait_at_decision = None  # at the tick the walk ended
+        self.gdm_end_reason = None                  # "lower", "upper" or "deadline" once the walk has ended
         self.rider_declined = False            # Ritun added to capture if rider declined an offer
         if rq_row.get(G_RQ_EPT):
             self.earliest_start_time = rq_row.get(G_RQ_EPT)
@@ -220,6 +290,11 @@ class RequestBase(metaclass=ABCMeta):
         # record_dict[G_RQ_CANCEL_LATER_TIMESTAMP] = self.cancel_later_timestamp    # Ritun: This is associated with the two stage binary logit model for cancellation
         record_dict[G_RQ_NO_SHOW_OUTPUT] = self.no_show
         record_dict[G_RQ_DIFFUSION_STATE_VALUES] = self.diffusion_state_values
+        # RL-GYM: P2.25 -- only with the revised diffusion model, so that today's model writes today's columns
+        if getattr(self, "gdm_revised", False):
+            record_dict[G_RQ_GDM_QUOTED_PICKUP] = self.gdm_quoted_pickup_time
+            record_dict[G_RQ_GDM_MAX_LATENESS] = self.gdm_max_lateness
+            record_dict[G_RQ_GDM_EFFECTIVE_WAIT_AT_DECISION] = self.gdm_effective_wait_at_decision
 
         return self._add_record(record_dict)
 
@@ -466,36 +541,57 @@ class RequestBase(metaclass=ABCMeta):
     def decision_model(self, expected_wait_time, scenario_parameters, sim_time):      # With ETA update feature
         """
         This method is the used to model the diffusion process for the request cancellation from the passenger side.
+
+        RL-GYM: P2.25 -- the wait is judged at every tick, as `gdm_effective_wait` gives it: under the defaults
+        (`gdm_wait_measure` total, `gdm_broken_promise_weight` 0) that is `expected_wait_time` at every tick, today's
+        model draw for draw. `decision_threshold_upper` and `max_decision_time` absent or empty mean off: no final
+        keep, no deadline, so the walk ends only at the lower threshold (a cancellation) or at boarding.
+        `gdm_end_reason` records how it ended.
         """
         t_w_1 = scenario_parameters[G_WAIT_LOWER_BOUND]
         t_w_2 = scenario_parameters[G_WAIT_UPPER_BOUND]
         t_w = expected_wait_time
         sim_time_step = scenario_parameters[G_SIM_TIME_STEP]
         diffusion_model_time_step = scenario_parameters[G_DIFF_TIME_STEP]
-        max_diffusion_decision_time = scenario_parameters[G_MAX_DEC_TIME]
+        # RL-GYM: P2.25 -- absent or empty (None) means off
+        max_diffusion_decision_time = scenario_parameters.get(G_MAX_DEC_TIME)
         feed_back_rate = scenario_parameters[G_FEEDBACK_RATE]
         random_term_variance = scenario_parameters[G_RAND_TERM_VARIANCE]
-        decision_threshold_upper = scenario_parameters[G_DECISION_THRESHOLD_UPPER]
+        # RL-GYM: P2.25 -- absent or empty (None) means off
+        decision_threshold_upper = scenario_parameters.get(G_DECISION_THRESHOLD_UPPER)
         decision_threshold_lower = scenario_parameters[G_DECISION_THRESHOLD_LOWER]
+        # RL-GYM: P2.25 -- the promise, fixed at the first walk step: the rider's own offer
+        if self.gdm_revised and self.gdm_quoted_pickup_time is None:
+            self.gdm_quoted_pickup_time = self.rq_time + self.offer[self.chosen_operator_id][G_OFFER_WAIT]
 
-        if t_w <= t_w_1:
-            offer_quality = 1
-        elif t_w > t_w_1 and t_w <= t_w_2:
-            offer_quality = 1-2*((t_w - t_w_1)/(t_w_2 - t_w_1))
-        else:
-            offer_quality = -1
         # if self.ETA_update_flag:
         #     self.diffusion_state_t = 0.0
         #     self.ETA_update_flag = False
-        if self.diffusion_time_stamp < self.rq_time + max_diffusion_decision_time:
+        # RL-GYM: P2.25 -- the deadline test only when there is a deadline
+        if max_diffusion_decision_time is None or \
+                self.diffusion_time_stamp < self.rq_time + max_diffusion_decision_time:
             while self.diffusion_time_stamp < sim_time + sim_time_step:
+                # RL-GYM: P2.25 -- the quality was computed once per call; now per tick, from the effective wait at
+                # the tick's own time (the remaining wait falls between plan reads, lateness grows when overdue)
+                w_eff, lateness = gdm_effective_wait(self.gdm_wait_measure, self.gdm_broken_promise_weight,
+                                                     self.diffusion_time_stamp, t_w, self.expected_pickup_time,
+                                                     self.gdm_quoted_pickup_time)
+                if lateness is not None and (self.gdm_max_lateness is None or lateness > self.gdm_max_lateness):
+                    self.gdm_max_lateness = lateness
+                self.gdm_effective_wait = w_eff
+                offer_quality = gdm_offer_quality(w_eff, t_w_1, t_w_2)
                 # Here insert the decision state function
                 rand_term = np.random.normal(loc=0.0, scale=np.sqrt(float(random_term_variance)))
                 self.diffusion_state_t = feed_back_rate * self.diffusion_state_t + offer_quality + rand_term
                 # self.diffusion_state_values.append((self.diffusion_time_stamp, self.diffusion_state_t))   # For data collecttion and analysis, TBD
-                if self.diffusion_state_t >= decision_threshold_upper or self.diffusion_state_t <= decision_threshold_lower:
+                # RL-GYM: P2.25 -- the upper threshold only when there is one
+                hit_upper = decision_threshold_upper is not None and \
+                    self.diffusion_state_t >= decision_threshold_upper
+                if hit_upper or self.diffusion_state_t <= decision_threshold_lower:
                     self.cancellation_decision_in_progress = False
                     self.diffusion_decision_time = self.diffusion_time_stamp
+                    self.gdm_end_reason = "upper" if hit_upper else "lower"  # RL-GYM: P2.25
+                    self.gdm_effective_wait_at_decision = w_eff  # RL-GYM: P2.25
                     break
                 else:
                     self.diffusion_time_stamp += diffusion_model_time_step      # For example 0.01
@@ -503,8 +599,21 @@ class RequestBase(metaclass=ABCMeta):
             self.cancellation_decision_in_progress = False
             self.max_diffusion_decision_time_reached = True
             self.diffusion_decision_time = self.rq_time + max_diffusion_decision_time
+            self.gdm_end_reason = "deadline"  # RL-GYM: P2.25
+            self.gdm_effective_wait_at_decision = self.gdm_effective_wait  # RL-GYM: P2.25
 
         return self.diffusion_state_t
+
+    def gdm_cancels(self, scenario_parameters):
+        """RL-GYM: P2.25 -- whether a rider whose walk has ended cancels.
+
+        With a deadline (`max_decision_time` set) this is today's test, unchanged: the state below
+        `max_dec_time_def_state_lower_bound`. Without one the walk ends only at a threshold, so reaching the lower one
+        is the cancellation, and that bound goes unread.
+        """
+        if scenario_parameters.get(G_MAX_DEC_TIME) is None:
+            return self.gdm_end_reason == "lower"
+        return self.diffusion_state_t < scenario_parameters.get(G_MAX_DEC_TIME_DEF_LOWER_BOUND, 0)
 
 # -------------------------------------------------------------------------------------------------------------------- #
 INPUT_PARAMETERS_BasicRequest = {

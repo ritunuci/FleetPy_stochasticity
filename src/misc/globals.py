@@ -442,6 +442,9 @@ G_DECISION_THRESHOLD_UPPER = "decision_threshold_upper"
 G_DECISION_THRESHOLD_LOWER = "decision_threshold_lower"
 G_ETA_UPDATE_INTERVAL = "ETA_update_interval"
 G_MAX_DEC_TIME_DEF_LOWER_BOUND = "max_dec_time_def_state_lower_bound"
+# RL-GYM: P2.25 -- the revised diffusion model. Absent, both reproduce today's model draw for draw.
+G_GDM_WAIT_MEASURE = "gdm_wait_measure"                    # "total" (default) or "remaining"
+G_GDM_BROKEN_PROMISE_WEIGHT = "gdm_broken_promise_weight"  # beta >= 0, default 0
 
 # optional input data (and output)
 # --------------------------------
@@ -485,6 +488,10 @@ G_RQ_DIFFUSION_DECISION_TIME = "diffusion_decision_time"    # Ritun added for di
 G_RQ_MAX_DIFF_DEC_TIME_REACHED = "max_diff_dec_time_reached"    # Ritun added for diffusion model
 G_RQ_LAST_DIFFUSION_STATE_T = "last_diffusion_state_value"    # Ritun added for diffusion model
 G_RQ_DIFFUSION_STATE_VALUES = "diffusion_state_values"
+# RL-GYM: P2.25 -- written only when the revised diffusion model is in use (remaining wait or beta > 0)
+G_RQ_GDM_QUOTED_PICKUP = "gdm_quoted_pickup_time"
+G_RQ_GDM_MAX_LATENESS = "gdm_max_lateness"
+G_RQ_GDM_EFFECTIVE_WAIT_AT_DECISION = "gdm_effective_wait_at_decision"
 G_RQ_EXPECTED_PICKUP_TIME_LIST = "expected_pickup_times"
 G_RQ_NO_SHOW_OUTPUT = "no_show_stat"
 # output environment specific

@@ -906,13 +906,15 @@ class FleetSimulationBase:
                         
 
                     if not rq_obj.cancellation_decision_in_progress:
-                        if rq_obj.diffusion_state_t < self.scenario_parameters.get(G_MAX_DEC_TIME_DEF_LOWER_BOUND, 0):
+                        # RL-GYM: P2.25 -- the test moved into the request (gdm_cancels): unchanged with a deadline;
+                        # without one, reaching the lower threshold is the cancellation
+                        if rq_obj.gdm_cancels(self.scenario_parameters):
                             rq_obj.diffusion_cancelled = True
                             rq_obj.last_diffusion_state_t = rq_obj.diffusion_state_t
                             list_passengers_cancelled.append((rid, rq_obj))
                         else:
                             rq_obj.last_diffusion_state_t = rq_obj.diffusion_state_t
-        
+
 
         for rid, rq_obj in list_passengers_cancelled:
             chosen_operator = rq_obj.get_chosen_operator()

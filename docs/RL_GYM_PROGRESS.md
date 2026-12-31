@@ -5484,3 +5484,112 @@ Spec edits (`docs/SDPDP_GYM_SPEC_v2.md`):
   `p2_23_s42` … `_s51`, which P2.25 compares against byte for byte. The reference run's folder
   lists the same files before and after. Older env-driven folders from earlier sessions were not
   touched.
+
+---
+
+## P2.25 — STARTED 2026-12-31 15:02
+Files I will touch: src/demand/TravelerModels.py, src/FleetSimulationBase.py, src/misc/globals.py,
+tests/test_diffusion_model.py (new), docs/SDPDP_GYM_SPEC_v2.md (§2.5, P2.25 if needed),
+docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2026-12-31), after P2.24 was dropped (`d562865`). The diffusion model gets
+the remaining-wait measure, the broken-promise term and the overdue rule, behind new keys whose
+defaults reproduce today's model draw for draw. The reference config does not switch in this item.
+
+## P2.25 — DONE 2026-12-31 15:19 — awaiting Ritun's verification
+
+Files changed:
+- `src/demand/TravelerModels.py`
+  - Three module-level, pure helpers: `gdm_config` (reads and checks `gdm_wait_measure` and
+    `gdm_broken_promise_weight`), `gdm_effective_wait` (W = R + β·L with the overdue-rule ETA
+    `E = max(planned pickup, now)`), and `gdm_offer_quality` (today's quality expression, moved
+    unchanged).
+  - `RequestBase.__init__` checks the new keys at demand load and sets `gdm_revised` plus the new
+    per-rider attributes.
+  - `decision_model` judges the effective wait at every tick instead of once per call. It fixes the
+    quote at the first walk step from the rider's own offer, `rq_time + t_wait`. It treats an
+    absent or empty `decision_threshold_upper` or `max_decision_time` as off, and records
+    `gdm_end_reason` (`lower`, `upper` or `deadline`).
+  - New `gdm_cancels`.
+  - `record_data` writes `gdm_quoted_pickup_time`, `gdm_max_lateness` and
+    `gdm_effective_wait_at_decision` only when `gdm_revised`.
+  - Every edit carries `# RL-GYM: P2.25`.
+- `src/FleetSimulationBase.py` — `_check_request_cancellations_diffusion_model` asks
+  `rq_obj.gdm_cancels(...)` instead of testing the state itself. With a deadline that is the same
+  test as before; without one, the end reason decides.
+- `src/misc/globals.py` — `G_GDM_WAIT_MEASURE`, `G_GDM_BROKEN_PROMISE_WEIGHT` and the three
+  `G_RQ_GDM_*` record keys.
+- `tests/test_diffusion_model.py` (new) — 26 tests. They include a verbatim copy of the method
+  before P2.25 as the draw-for-draw reference, and `run_walk`, which plays the simulation's
+  cancellation check on scripted ETA paths.
+- `docs/SDPDP_GYM_SPEC_v2.md` — §2.5's post-match cancellation row describes the revision.
+
+Verification:
+1. `tests.test_diffusion_model`: 26 tests, OK.
+   - New keys absent: the same state after every call, the same decision and decision time, and
+     the same numpy random state as the pre-P2.25 method. Checked on constant ETAs from 300 to
+     2,000 s × 25 seeds (both outcomes occur), an ETA jump inside the decision × 50 seeds, and a
+     walk that reaches the deadline.
+   - The revised walk:
+     - a content rider whose state passed +80 still cancels after a 40-min rise, and is kept if
+       the old +80 threshold is set;
+     - no deadline: the walk continues past 30 s;
+     - `W` falls by the tick between plan reads;
+     - an overdue vehicle raises the recorded lateness with the clock;
+     - on 150 paired seeds a 15-min rise cancels whenever a 10-min rise does, and no later;
+   - Plus `gdm_cancels`, the records, and the config refusals.
+2. Stock greedy on the reference day with the committed config, new keys absent, seeds 42–51
+   (`results/p2_25_s42` … `_s51`), against P2.23's `p2_23_s<seed>`. Byte-identical on all ten:
+   `1_user-stats.csv`, `2-0_op-stats.csv`, `2_vehicle_types.csv`, `final_state.csv`,
+   `rl_output_rows.json`, `standard_eval.csv` and `standard_mod-0.0_veh_eval.csv`.
+   `3-0_op-dyn_atts.csv` is identical apart from its timer columns (see the finding below), and
+   `00_config.json` apart from names.
+3. Env-driven greedy on (2024-06-20, 42)
+   (`results/example_depot_time_pool_irsonly_rs_42_2024-06-20_s42_env0_pid10242_ep1`):
+   `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` byte-identical to stock
+   `p2_25_s42`.
+4. Smoke run, the revised model switched on in memory with the unit tests' illustrative,
+   unfitted values (`results/p2_25_revised_smoke_s42`, seed 42). Values: remaining, β 1, dt 1 s,
+   ρ 0.995, σ² 1, θ −100, w1 600, w2 1800, no upper threshold, no deadline,
+   `ETA_update_interval` 10.
+   - It runs end to end and writes the three new columns; 445 accepted, 46 cancelled (10.3%),
+     397 served.
+   - Cancellations come 1.6–17.5 min after the request (median 3.0), and the deadline is never
+     reached.
+   - The recorded quote equals `rq_time` + the offered wait for every accepted rider.
+   - Not a fit: P2.26 sets the values.
+5. With `tests.test_rl_gym_rolling_stats`, `tests.test_rider_decline_model`,
+   `tests.test_rl_gym_reward`, `tests.test_rl_gym_kpis` and `tests.test_rl_gym_env`: 330 tests,
+   1 failure, 1 skipped. The failure is the known
+   `TestObservationContract.test_the_contract_matches_the_committed_artifacts`
+   (`wait_normalizer_s` 2092 != 1500, since `3b0ca40`), unchanged from P2.23.
+
+Not run: the P1.10 gate and the full suite, which fail by construction until the
+re-establishment. Two runs of the new code on one seed were not run separately; verification 2
+compares two codes on the same seeds and found them identical.
+
+VERIFY findings:
+- The quote: the rider's own offer `t_wait` equals the operator-side quote that
+  `observers.quoted_pickup_time` reads: matched. A read-only hook compared
+  `rq_time + offer[op][t_wait]` with `quoted_pickup_time(operator, rid)` for every accepted rider:
+  445 of 445 equal on each of the ten seeds and on the smoke run.
+- No reader of `1_user-stats.csv` requires an exact set of columns: matched. `kpis.read_user_stats`
+  reads columns by name, `output_integrity` counts rows, and `evaluate.py` only compares bytes
+  against the baselines (the gate). Under the defaults no column is added anyway.
+- §5.2's rule that no observer reads a diffusion-model attribute: holds. Nothing under
+  `src/rl_gym/` reads `gdm_*`; the quote check above reads the operator side.
+- Found along the way: **`3-0_op-dyn_atts.csv` has three timer columns, not two.** P2.14 (§8,
+  ~line 3190 and ~3226) names `user_requests` and `dyn_fleetsizing_strategy` as the only varying
+  columns. `reservation_time_trigger` (`G_FCTRL_CT_RES`, `FleetControlBase` ~line 759) is also
+  `round(time.perf_counter() - t0, 3)`. It is usually 0.0 at that rounding, but on seed 44 one
+  step read 0.001 against 0.0, with six runs in parallel. Every other file of that seed is
+  byte-identical. Proposed correction for Ritun: name all three in P2.14's text. Not changed here.
+
+Decisions: none asked in this item. Ritun's earlier decisions applied: remaining wait, lateness
+against the original quote, no credit for early pickups, current (forgiving) lateness, and the
+overdue rule.
+
+Run folders created: `p2_25_s42` … `_s51`, `p2_25_revised_smoke_s42`, and the env-driven folder
+above (git-ignored). Script, comparison and test log: `studies/example_study/results/p2_25_analysis/`.
+
+**Stopping here.** No commits made (§0).
