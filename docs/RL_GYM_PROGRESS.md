@@ -6093,3 +6093,54 @@ Recipe step 3 now reads:
 
 Still git-ignored and on this machine only: `offered_waits_p2_23.csv`; it can be rebuilt with
 `dev/fit_diffusion_model.py mix`.
+
+---
+
+## Check: planned against actual stop durations — 2026-12-31 23:19 (Ritun's question, not a §8 item)
+
+Ritun asked to confirm that the operator plans every stop at the constant 30 s, while the vehicle
+actually stops for the maximum of the gamma-drawn boarding times. It holds. Nothing in the
+repository changed.
+
+### By reading the code
+
+- **The plan.** `insertion_with_heterogenous_PUDO_duration` is FALSE, so `insertion.simple_insert`
+  plans a new pickup or drop-off stop at `std_bt` = `op_const_boarding_time` = 30 s. A rider
+  merged into an existing stop adds `add_bt` = `op_add_boarding_time` = 0. A planned stop is
+  therefore 30 s however many riders board or alight there, and plan re-timing uses that 30 s.
+- **The draws.** `BasicRequest_no_show.__init__` sets each rider's `duration_pudo_boarding` with
+  `sample_PU_duration`: gamma with shape 0.800782948, loc 0, scale 1.082305279, in minutes, × 60.
+  That is because `draw_stochastic_PU` is TRUE and `column_PUDO_duration_boarding` is empty.
+  `duration_pudo_alighting` comes from the demand column `pudo_alighting_duration`. `PlanRequest`
+  carries both as `real_duration_boarding` / `real_duration_alighting`.
+- **The vehicle.** `FleetControlBase._build_VRLs` gives a boarding leg
+  `duration = max(real boarding durations of the riders boarding there + real alighting durations
+  of the riders alighting there)`. `SimulationVehicle` stays that long (`cl_remaining_time =
+  ca.duration`), or `max(duration, no_show_wait_time)` (180 s) when a rider at the stop is a
+  no-show (`Vehicles.py` ~line 663).
+
+### On a run
+
+Stock greedy on 2024-06-20, seed 42, with the committed config (`results/p2_26_shift3_ref_s42`).
+The per-rider draws were rebuilt by constructing the simulation without running it, under a
+throwaway scenario name whose folder was then removed. Every boarding leg in
+`2-0_op-stats.csv` was then compared with the max rule.
+
+- **Draws:** 445 riders, mean 59.5 s, median 40.0 s, 41% under 30 s, largest 534 s. The
+  distribution's own mean is 52.0 s and its median 32.6 s (§2.5). Alighting: 30 s for every rider.
+- **All 712 stops follow the max rule exactly:**
+  - pickup only: 357 of 357, mean 63.1 s;
+  - drop-off only: 345 of 345, mean 30.0 s;
+  - both: 10 of 10, mean 54.8 s;
+  - the 5 stops where two or more riders boarded last exactly as long as the longest draw.
+- No stop in this run had a no-show wait, so that branch is checked by reading only.
+
+### To be aware of
+
+- **Alighting is not drawn.** `pudo_alighting_duration` is 30 s on every row of all 129 demand
+  files (thursday/, corpus/, corpus_val/, corpus_eval/; 60,072 rows). So a drop-off-only stop
+  always lasts exactly the planned 30 s, and at a mixed stop 30 s is a floor under the boarding
+  draws: the service-time uncertainty is all at pickups. This is the setup spec §2.5 describes.
+- **Stale in spec §2.5's PUDO row:** "the planner assumes the constant `op_const_boarding_time =
+  300.0`" (it is 30 since `3b0ca40`). It is already on the list of references left stale by that
+  commit. The row also does not spell out the max rule.
