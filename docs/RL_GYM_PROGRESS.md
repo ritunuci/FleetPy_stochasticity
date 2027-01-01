@@ -6144,3 +6144,96 @@ throwaway scenario name whose folder was then removed. Every boarding leg in
 - **Stale in spec §2.5's PUDO row:** "the planner assumes the constant `op_const_boarding_time =
   300.0`" (it is 30 since `3b0ca40`). It is already on the list of references left stale by that
   commit. The row also does not spell out the max rule.
+
+---
+
+## Check: do per-link travel-time draws average out over a route? — 2026-12-31 23:47 (Ritun's question, not a §8 item)
+
+Ritun suspected that, because travel times are drawn independently per link, the draws average
+out over a route and stochastic travel time has little effect next to the hourly means. It holds.
+Nothing in the repository changed.
+
+### The CVs as they stand (`data/networks/example_network/base/edges.csv`, network data of 2026-12-30)
+
+| group | roads | edges | length | peak CV | off-peak CV |
+|---|---|---|---|---|---|
+| group_1 | motorway, motorway_link | 480 | 230 km | 0.7 | 0.23 |
+| group_2 | trunk, primary, secondary (+ links) | 4,256 | 542 km | 0.7 | 0.1 |
+| group_3 | tertiary, residential, unclassified (+ links) | 4,866 | 560 km | 0.3 | 0.9 |
+
+`NetworkBasic._draw_stochastic_tt_new` redraws every edge every 600 s, independently of every other
+edge and of the previous window. The draw is lognormal with the current hour's mean (`hr_h`) and
+SD = CV × mean. The peak CV applies when the redraw time is in 09:00–12:00 or 16:00–19:00 (both
+ends inclusive), the off-peak CV otherwise. group_3's inversion (peak lower than off-peak) is
+Ritun's open item of 2026-12-30.
+
+### Link against route variability
+
+The committed config, reference day, `p2_26_shift3_ref_s42` … `_s51`: 174,515 link traversals in
+7,226 driving legs (`cv_check_analysis/route_cv.py`, output `route_cv.txt`). Each link's
+actual time is divided by the hourly mean of the redraw in force when the vehicle entered it.
+
+- **Per link the CV is as configured:**
+
+  | | peak | off-peak |
+  |---|---|---|
+  | group_1 | 0.684 (0.7) | 0.222 (0.23) |
+  | group_2 | 0.684 (0.7) | 0.101 (0.1) |
+  | group_3 | 0.298 (0.3) | 0.863 (0.9) |
+
+  Slightly below in each case: the redraw truncation of P2.21. Mean ratios are 0.99–1.00.
+
+- **Per leg (a vehicle's drive between two stops) the CV falls with the number of links**, close to
+  the independent-draw prediction `sqrt(Σ(cv·m)²) / Σ m`:
+
+  | leg length | legs | links (median) | observed CV | prediction | 10th–90th percentile of actual/expected |
+  |---|---|---|---|---|---|
+  | < 1 min | 340 | 2 | 0.370 | 0.483 | 0.56–1.46 |
+  | 1–2 min | 537 | 4 | 0.285 | 0.339 | 0.66–1.28 |
+  | 2–5 min | 1,776 | 11 | 0.211 | 0.225 | 0.76–1.22 |
+  | 5–10 min | 2,712 | 21 | 0.149 | 0.161 | 0.82–1.15 |
+  | 10–20 min | 1,690 | 40 | 0.116 | 0.123 | 0.86–1.13 |
+  | 20–60 min | 171 | 69 | 0.094 | 0.108 | 0.90–1.10 |
+
+- **Overall:** the median leg is 6.5 min over 19 links. The time-weighted leg CV is 0.143, and the
+  mean ratio 0.989 (P2.21's bias). The actual leg time is a median 28 s from the expected (90th
+  percentile 106 s). Peak and off-peak differ little at leg level (0.193 against 0.181).
+
+### The system with stochastic travel times switched off
+
+The reference day, seeds 42–51, with `stochastic_tt` FALSE in memory only (vehicles drive on the
+hourly means the operator plans with). `cv_check_analysis/run_tt_off.py`, runs
+`results/cv_tt_off_ref_s42` … `_s51`. Against the committed model's runs, means per day:
+
+| | stochastic (committed) | hourly means |
+|---|---|---|
+| cancellation share | 14.1% | 14.5% |
+| served | 380.3 | 378.5 |
+| mean wait | 621 s | 598 s |
+| fleet km | 2,728 | 2,655 |
+| cancellations after an ETA rise ≥ 3 min | 44.0% | 42.2% |
+| riders never late against the quote | 35.0% | 15.9% |
+| riders late > 5 min at some point | 10.6% | 9.4% |
+| pickup minus quote: median / 90th percentile / SD | 1 s / 176 s / 153 s | 0 s / 133 s / 129 s |
+
+- **The cancellation level does not move, and lateness happens anyway.** With deterministic
+  travel, 84% of riders run late at some point. That comes from pickups taking about 63 s on
+  average against the planned 30 s, and from same-step pushes.
+- **Stochastic travel time only widens the spread of pickup times**, by about a fifth (SD
+  129 → 153 s). Faster draws also make some riders early.
+- **Of the four uncertainties, travel time is the weakest in its effect on the system.**
+
+### What this means
+
+- **Raising the link CVs alone would not fix it.** With independent draws, a 6.5-min leg at CV 0.3
+  needs link CVs of about 1.3. That is implausibly heavy-tailed per link, and it enlarges the
+  redraw bias of P2.21, which grows with CV².
+- **What is missing is correlation.** Real congestion is shared by neighbouring links and
+  persists over time. A shared factor does not average out:
+  `route CV² ≈ CV_factor² + CV_link² · Σm²/(Σm)²`.
+- **That is a change to the stochastic travel-time model,** which §10 keeps out of scope unless
+  Ritun makes it a work item. He asked what such an item would be; not started.
+- The H3 resolution-7 cells on the edges (`mid_h3_id`: 37 cells, the same as the RL zone
+  features; median 158 edges and 27 km of road per cell) would be the natural spatial unit.
+
+The 10 `cv_tt_off_ref_*` run folders are kept for now (git-ignored).
