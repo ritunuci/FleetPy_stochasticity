@@ -5593,3 +5593,473 @@ Run folders created: `p2_25_s42` … `_s51`, `p2_25_revised_smoke_s42`, and the 
 above (git-ignored). Script, comparison and test log: `studies/example_study/results/p2_25_analysis/`.
 
 **Stopping here.** No commits made (§0).
+
+---
+
+## P2.26 — STARTED 2026-12-31 15:27
+Files I will touch: dev/fit_diffusion_model.py (new),
+studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv, docs/SDPDP_GYM_SPEC_v2.md
+(§2.3, §2.5, §2.8, stale references to the old wait bounds), docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2026-12-31), after P2.25 (`9282ffb`). Fit the revised diffusion model to the
+design targets offline (step 1), switch the reference config and check the whole system on the
+reference day (step 2), then run five training days across demand levels (step 3). Report and
+stop: Ritun decides whether the model needs changes.
+Decisions before starting: decision 3 is settled (`ETA_update_interval` 10 s). Decision 1, where
+the fitting script lives, was not answered; I am following the recommendation (`dev/`), which
+Ritun can reverse before anything is committed. Decision 2 (`wait_normalizer_s`) stays open and is
+not needed here.
+
+## P2.26 — PAUSED 2026-12-31 15:53 — step 1 done; no parameter set meets every target
+
+No config change yet: steps 2 and 3 wait for Ritun's decision, as P2.26 says ("report the closest
+set and which targets conflict; Ritun decides").
+
+Step 1, offline (`dev/fit_diffusion_model.py`; output in
+`studies/example_study/results/p2_26_analysis/`):
+- **The vectorised walk equals `decision_model` draw for draw.** `check`: 330 of 330 sampled
+  riders (30 per scenario, 79 of them cancelling) gave the same outcome and the same cancellation
+  tick as the real method driven through the unit tests' `run_walk`.
+- **Scenarios.**
+  - Targets 1–4 as the spec states them. Target 2's riders are quoted as on the decline-off
+    reference day: 4,450 offered waits of accepted riders from `p2_23_s42` … `_s51`, median
+    9.4 min.
+  - Read for targets 3–4: "+10 min at minute 3" means a pickup at 20 min, "+5 min" a pickup at
+    15 min, and "falls to 15 min" a pickup at 15 min from the request.
+- **Search.**
+  - Loss: squared misses in units of each target's tolerance.
+  - 600 random parameter sets at 2,000 paths, then Nelder–Mead from the best four at 4,000 paths
+    with common random numbers. All four ended missing the same targets. The best was refined once
+    more (loss 9.6).
+- **Closest set:** w1 73 s, w2 1,686 s, ρ 0.996674 (memory 301 s, half-life 3.5 min), σ² 120.45,
+  θ −241.2 (0.80 of the steady state), β 0.821. dt is 1 s, with no upper threshold and no
+  deadline.
+
+Checked at 20,000 paths per scenario on fresh random numbers (`fit_report_20k.json`):
+
+| target | achieved | wanted |
+|---|---|---|
+| 1: quoted 5 / 10 / 15 / 20 min | 0.8 / 3.0 / 11.3 / 30.9 % | ≤1 / 3 / 10 / 30 % |
+| 1: quoted 25 / 30 / 35 min | **61.1** / 87.5 / 96.6 % | 65 / 90 / 97 % |
+| 2: median quote → cancellation; first minute; last 2 min | 4.1 min; 1.6 %; 1.1 % | 3–5 min; ≤10 %; ≤5 % |
+| 3: quoted 10, +10 min at minute 3 | 57.3 % (20-min quote 30.9 %) | ~55 % |
+| 3: median after that rise | **4.8 min** | 2–4 min |
+| 3: quoted 10, +5 min at minute 3 | **13.5 %** (15-min quote 11.3 %) | ~20 % |
+| 4: quoted 25, falls to 15 at minute 2 | **23.5 %** | ≤20 % |
+
+The overall level of target 2's riders, 12.6% cancelling with constant ETAs, is inside target 5's
+10–20% before broken promises add to it.
+
+Which targets conflict:
+- **The two rise targets, under a linear β·L.** Scanning β alone on the closest set:
+  - β 0.8 gives +10 min 55% but +5 min 13%;
+  - β 1.2 gives +5 min 19% but +10 min 78%.
+
+  The targets want a 5-min rise to count relatively more than a 10-min one; a term proportional
+  to the lateness cannot do that.
+- **The 2–4-min reaction and the improvement case (≤20%) against the rest.** Both need riders to
+  forget faster, i.e. a shorter memory. The improvement case does not depend on β (it is 22.9% at
+  every β scanned). Every fit settled on 300 s or more of memory, which the constant-ETA curve and
+  target 2's timing favour.
+- **Quoted 25 min (61.1%)** is noise in the fit. It read 63.8% on the 4,000 paths the fit used and
+  61.1% on fresh numbers. A refit at more paths should bring it back within 3 points.
+
+### P2.26 resumed — 2026-12-31 (Ritun's decision)
+
+- Asked: (A) relax the three missed targets and continue, (B) refit favouring them, or (C) change
+  the broken-promise term so small delays count more (a code change), for the conflicts above?
+  Ritun: go with A, then run step 2.
+- The relaxed targets: 5-min rise about 13% (was about 20%), median reaction 2–5 min (was 2–4),
+  improvement at most 25% (was at most 20%). Spec P2.26 and `dev/fit_diffusion_model.py` now carry
+  them, with a note of the originals.
+- Next: refit at more paths (the 25-min point read 61.1% on fresh numbers), report at 20,000 paths,
+  switch the reference config, and run step 2. Step 2's check (at least a quarter of
+  cancellations after an ETA rise of 3 min or more) shows whether small delays need option C.
+
+### P2.26 step 1 (relaxed targets) and step 2 — 2026-12-31 20:47
+
+**Step 1, refit to the relaxed targets.**
+- Nelder–Mead from the closest set: 10,000 paths, 300 evaluations, loss 0.34.
+- Checked at 20,000 paths on fresh numbers: every target met, loss 0.93.
+  - Target 1: 0.5 / 2.5 / 10.6 / 31.0 / 63.3 / 89.5 / 97.6 %.
+  - Target 2: median 3.9 min; 1.6% in the first minute; 0.8% in the last 2 min.
+  - Target 3: +10 min 55.4%, median 4.8 min after the rise; +5 min 11.8%.
+  - Target 4: 24.0%.
+- The rounded values written to the config meet them all too (`config_values_report_20k.json`).
+
+**Reference config switched** (`constant_config_depot_cali_sc_1.csv`, CRLF kept, one line per key,
+two new lines):
+
+| key | value |
+|---|---|
+| `waiting_time_lower_bound` / `_upper_bound` | 76.4 / 1669.7 (were 700 / 1500) |
+| `diffusion_model_time_step` | 1 (was 0.05) |
+| `decision_feedback_rate` | 0.996386 (was 0.99) |
+| `random_term_variance` | 103.13 (was 5) |
+| `decision_threshold_lower` | −220.82 (was −80) |
+| `decision_threshold_upper`, `max_decision_time`, `max_dec_time_def_state_lower_bound` | empty, i.e. off (were 80, 30, −7) |
+| `ETA_update_interval` | 10 (was 20) |
+| `gdm_wait_measure` (new) | remaining |
+| `gdm_broken_promise_weight` (new) | 0.76 |
+
+The section header line says so. The loader reads the empty cells as `None`.
+
+**Step 2, reference day, stock greedy, seeds 42–51** (`results/p2_26_ref_s42` … `_s51`;
+`p2_26_analysis/p2_26_runs.py`, `step2_analysis.txt`). A read-only hook recorded each rider's
+planned pickup at the first walk read. Seeds 42 and 43 were run again after the hook's file failed
+to save a numpy integer; the simulation had finished.
+
+Means per day:
+- **Target 5:** 79.4 of 444.9 accepted riders cancel, 17.9% (wanted 10–20%).
+- **Check:** 39.3% of cancellations come after an ETA rise of 3 min or more since the quote
+  (`gdm_max_lateness` ≥ 180 s); wanted at least 25%.
+- **Same-step pushes:** 19.0 riders a day are pushed more than 5 min before the walk first reads
+  their pickup. 16.5 of them cancel (87%), which is 20.8% of all cancellations.
+- **Timing:** median 4.6 min from the request to the cancellation; 2.0% within the first minute;
+  0.4% in the last 2 min before the planned pickup.
+- **Against P2.23** (old model, declines off):
+
+  | | P2.23 | P2.26 |
+  |---|---|---|
+  | served | 364.0 | 363.5 |
+  | mean wait | 554 s | 561 s |
+  | fleet km | 2,522 | 2,618 (+96, +3.8%) |
+  | cancellations a day | 79.0 | 79.4 |
+
+  The cancellation count is about the same, but the old ones were all decided within 40 s,
+  while the new ones come over several minutes, after vehicles have started driving to the
+  riders.
+
+Chance of cancelling by offered wait, simulation against the offline constant-ETA curve at the
+bin's upper end:
+
+| offered wait (min) | 0–5 | 5–10 | 10–15 | 15–20 | 20–25 | 25–30 | 30+ |
+|---|---|---|---|---|---|---|---|
+| simulation | 1.3% | 6.5% | 12.7% | 31.9% | 55.6% | 80.6% | 95.0% |
+| offline, ETA never changes | 0.5% | 2.5% | 10.6% | 31.0% | 63.3% | 89.5% | 97.6% |
+
+At short offered waits the simulation is above the constant-ETA curve: the delays and pushes that
+follow the quote. At long waits it sits below the bin-end value, as a bin average should.
+
+### P2.26 step 3 — demand variation — 2026-12-31 21:25
+
+Stock greedy, declines off, the fitted config, seeds 42–51 on five training days
+(`results/p2_26_<day>_s42` … `_s51`, 50 runs), plus step 2's reference day. Run under
+`caffeinate -i`. `p2_26_analysis/step3_analysis.txt`. Means per day:
+
+| day | requests | accepted | cancel | share | served | mean wait | km | after ETA rise ≥3 min | after same-step push | median to cancel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 2024-04-16 | 356 | 356.0 | 46.1 | 12.9% | 306.9 | 504 s | 2,075 | 44.7% | 27.8% | 4.4 min |
+| 2024-01-09 | 406 | 406.0 | 70.7 | 17.4% | 331.3 | 534 s | 2,260 | 42.0% | 21.5% | 4.6 min |
+| 2024-06-20 (ref) | 445 | 444.9 | 79.4 | 17.9% | 363.5 | 561 s | 2,618 | 39.3% | 20.8% | 4.6 min |
+| 2024-09-18 | 456 | 456.0 | 89.9 | 19.7% | 361.1 | 551 s | 2,519 | 39.9% | 21.0% | 4.8 min |
+| 2024-10-31 | 554 | 553.6 | 120.5 | 21.8% | 429.1 | 577 s | 2,810 | 37.3% | 18.3% | 4.5 min |
+| 2024-06-06 | 634 | 632.3 | 167.2 | 26.4% | 461.1 | 627 s | 2,990 | 39.4% | 16.2% | 4.6 min |
+
+- **The share rises with demand, smoothly and monotonically**, from 12.9% on the quietest training
+  day to 26.4% on the busiest. It does not vanish on quiet days.
+- **It goes over 20% on the two busiest days:** 21.8% at the 90th percentile and 26.4% on the
+  busiest, which has 42% more requests than the reference day.
+- **The rider side is the same on every day.** The chance of cancelling by offered wait is similar
+  across days: 11–17% at 10–15 min, 44–63% at 20–25 min, 78–81% at 25–30 min. The share also
+  after ETA rises stays at 37–45%, and the timing (median 4.4–4.8 min, at most 2% in the first
+  minute, at most 1.5% in the last 2 min) does not move.
+- **What rises with demand is the service:** longer offered waits, more riders pushed within a
+  step (15 to 32 a day) and longer mean waits (504 to 627 s).
+- Same-step pushes make up a smaller share on busy days (28% to 16%) although there are more of
+  them, because other causes grow faster.
+- **Stock against env-driven greedy on a training day:** on (2024-04-16, 42),
+  `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` are byte-identical
+  (`step3_d9_check.log`).
+
+## P2.26 — DONE 2026-12-31 21:28 — awaiting Ritun's verification and his decision on the busy days
+
+Files changed:
+- `dev/fit_diffusion_model.py` (new). The walk is vectorised, with subcommands `mix`, `check`,
+  `search`, `fit` and `report`. The targets are the relaxed ones (option A), with the
+  originals noted. `dev/` needs no `# RL-GYM:` comment (§0).
+- `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`: the fitted diffusion
+  model, as in the step 1/2 addendum above. CRLF kept.
+- `docs/SDPDP_GYM_SPEC_v2.md`:
+  - §2.3: the ramp shares `waiting_time_lower_bound` with the diffusion model; the logit
+    paragraph is marked historical.
+  - §2.5: the cancellation row says the reference config uses the fitted model.
+  - §2.8: parameter table rows, and a note on the ramp window.
+  - §8 P2.26: targets 3 and 4 relaxed, with a note of the originals.
+
+Verification:
+1. **Step 1.**
+   - `check`: the vectorised walk matched `decision_model` for 330 of 330 riders, in outcome
+     and cancellation tick.
+   - Search: 600 random sets, then Nelder–Mead from four, then a refit to the relaxed targets at
+     10,000 paths.
+   - At 20,000 paths on fresh numbers, every relaxed target is met, with the rounded config values
+     too (`config_values_report_20k.json`).
+2. **The config parses as intended.** `_base_scenario_parameters()` returns the fitted numbers,
+   `None` for the three empty keys, `'remaining'`, and `rider_decline_model` `'none'`.
+3. **Step 2** (reference day, 10 seeds): 17.9% of accepted riders cancel (target 10–20%); 39.3% of
+   cancellations follow an ETA rise of 3 min or more (check at least 25%). Details in the addendum.
+4. **Step 3** (five training days, 10 seeds each): the share rises with demand from 12.9% to 26.4%;
+   the rider-side pattern is the same on every day. Details in the addendum.
+5. **Env-driven greedy equals stock greedy** on a training day with the new config: (2024-04-16, 42)
+   byte-identical in `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv`.
+6. **Tests.** `tests.test_diffusion_model`, `test_rl_gym_rolling_stats`,
+   `test_rider_decline_model`, `test_rl_gym_reward`, `test_rl_gym_kpis` and
+   `test_rl_gym_env` on the switched config: 330 tests, 1 failure, 1 skipped. The failure is the
+   known `wait_normalizer_s` assertion (2092 != 1500, since `3b0ca40`).
+
+Not run: the P1.10 gate and the full suite (they fail by construction until the
+re-establishment, which this change joins).
+
+VERIFY findings:
+- **"How stock greedy loads a `corpus/` day (P2.4's sweep did it)": DIFFERED.**
+  - The stock-greedy harness (`evaluate.build_greedy_scenario_parameters` →
+    `corpus.day_dir_for`) resolves held-out days only, by design (G2/G3).
+  - P2.4's sweep ran through the env (`src/rl_gym/tools/corpus_sweep.py`, `day_dir`).
+  - Step 3 ran stock FleetPy with `day_dir_name = corpus` and `rq_file` set directly in the
+    parameters (`p2_26_analysis/p2_26_runs.py`); verification 5 shows it equals env-driven greedy
+    on such a day.
+  - Only this VERIFY line's wording in P2.26 is wrong; nothing else depends on it.
+- **"A vectorised copy is allowed if first shown to match `decision_model` draw for draw":** done
+  (verification 1).
+
+Decisions:
+- Asked: the targets that conflict (option A, B or C)? Ritun: A, then run step 2.
+- Asked: run step 3? Ritun: yes.
+- Decision 1 (where the fitting script lives) was not answered; the recommendation was followed
+  (`dev/`). Decision 3 was settled earlier (10 s).
+
+**For Ritun (P2.26's closing question: does the model need changes?).** The share stays above 10%
+on the quietest day and rises smoothly with demand, but goes over 20% on the two busiest training
+days: 21.8% and 26.4%. The rider-side response is the same on every day, so the rise comes from
+the service: longer offered waits and more pushes. This is the intended mechanism.
+
+Run folders created (git-ignored): `p2_26_ref_s42` … `_s51`, `p2_26_<day>_s42` … `_s51` for the
+five days, and the env-driven `example_depot_time_pool_irsonly_rs_42_2024-04-16_s42_env0_pid13750_ep1`.
+Scripts, fits, reports, analyses and logs: `studies/example_study/results/p2_26_analysis/`.
+
+**Stopping here.** No commits made (§0).
+
+### P2.26 reopened — 2026-12-31 22:06 — the level lowered (Ritun's decision)
+
+- Asked (the DONE entry's closing question): does the model need changes, with the two busiest days
+  over 20%? Options: (1) accept; (2) shift the whole curve to longer waits; (3) cap long quotes on
+  the operator side.
+  Ritun: he leans towards option 2; cancellations are a bit on the high side.
+- Offline scan (6,000 paths), moving both wait bounds later, reference-day quote mix:
+  +0 min 11.9%, +1 10.4%, +2 9.3%, +3 8.3%, +4 7.2%. Same-step pushes do not shrink with the
+  shift, so the expected levels with +3 min are about 10% on the quietest day, 13% on the reference
+  day and 20% on the busiest.
+- Asked: +3 min, and re-run steps 2 and 3?
+  Ritun: go with +3 min and re-run steps 2 and 3.
+- The change: `waiting_time_lower_bound` 76.4 → 256.4 and `waiting_time_upper_bound`
+  1669.7 → 1849.7. Every other fitted value stays. Riders tolerate 3 more minutes and otherwise
+  behave the same. The design targets become the relaxed ones with every wait 3 minutes later.
+  The new runs are named `p2_26_shift3_*`, so the first set stays for comparison.
+
+### P2.26, option 2 (+3 min) — offline check and steps 2–3 re-run — 2026-12-31 22:27
+
+**Offline**, at 20,000 paths on fresh numbers (`shift3_report_20k.json`, `report --shift-min 3`):
+with every scripted wait 3 min later, the shifted model meets every relaxed target; the numbers
+are within sampling noise of the unshifted fit's. The reference-day quote mix, with ETAs never
+changing, falls from 12.4% to 8.6%.
+
+**Config:** `waiting_time_lower_bound` 256.4, `waiting_time_upper_bound` 1849.7; section header
+updated; CRLF kept. **Spec:** §2.3, §2.8 and P2.26 (a note under the targets).
+
+**Steps 2 and 3 re-run**, stock greedy, seeds 42–51, the reference day and the five training days
+(`results/p2_26_shift3_<ref|day>_s42` … `_s51`, 60 runs under `caffeinate -i`;
+`shift3_analysis.txt`). Means per day, with the first fit in brackets:
+
+| day | requests | cancel share | served | mean wait | km | after ETA rise ≥3 min | after push |
+|---|---|---|---|---|---|---|---|
+| 2024-04-16 | 356 | 10.9% (12.9) | 314.3 (306.9) | 548 s (504) | 2,129 (2,075) | 49.1% | 31.0% |
+| 2024-01-09 | 406 | 13.9% (17.4) | 345.6 (331.3) | 589 s (534) | 2,355 (2,260) | 47.2% | 22.7% |
+| 2024-06-20 (ref) | 445 | **14.0%** (17.9) | 380.3 (363.5) | 621 s (561) | 2,728 (2,618) | 43.7% | 23.5% |
+| 2024-09-18 | 456 | 15.8% (19.7) | 378.6 (361.1) | 618 s (551) | 2,630 (2,519) | 42.1% | 22.3% |
+| 2024-10-31 | 554 | 18.1% (21.8) | 449.1 (429.1) | 648 s (577) | 2,936 (2,810) | 41.3% | 21.9% |
+| 2024-06-06 | 634 | **22.6%** (26.4) | 484.7 (461.1) | 711 s (627) | 3,113 (2,990) | 39.7% | 15.7% |
+
+- **Target 5 (reference day 10–20%):** 14.0%. **Check (at least 25% after an ETA rise):** 43.7%.
+- **All days are inside 10–20% except the busiest, at 22.6%.** The estimate was about 20%; the
+  reduction is smaller on busy days because the system responds. Fewer cancellations mean more
+  riders served, hence longer waits (reference +60 s, busiest +84 s) and more delays, which wins
+  back part of the cancellations.
+- **Timing is unchanged across days:** median 4.5–4.8 min from the request to the cancellation,
+  at most 2% in the first minute, at most 2.1% in the last 2 min.
+- **Same-step pushes:** 19.2 riders a day on the reference day, of whom 14.7 cancel (77%, was 87%);
+  15.7–31.0% of cancellations by day.
+- **The chance of cancelling by offered wait is similar across days.** On the reference day:
+  1.7 / 4.9 / 9.0 / 22.4 / 39.1 / 62.5 / 81.5% by 5-min bin, against the shifted model's offline
+  constant-ETA curve at each bin's upper end of 0.3 / 1.1 / 4.9 / 17.1 / 43.0 / 77.1 / 94.2%.
+
+## P2.26 — DONE (option 2) 2026-12-31 22:30 — awaiting Ritun's verification
+
+This replaces the earlier DONE entry's closing question: Ritun chose option 2, and the levels are
+the "+3 min" ones above.
+
+Files changed, against `9282ffb`:
+- `dev/fit_diffusion_model.py` (new; `report --shift-min` added for option 2).
+- `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`: the fitted model with
+  both wait bounds 3 min later: 256.4 / 1849.7, dt 1, ρ 0.996386, σ² 103.13, θ −220.82, β 0.76,
+  remaining wait. The upper threshold, deadline and deadline bound are empty;
+  `ETA_update_interval` is 10.
+- `docs/SDPDP_GYM_SPEC_v2.md`: §2.3, §2.5, §2.8, and P2.26 (relaxed targets, then the
+  option-2 note).
+
+Verification, in addition to the earlier DONE entry's:
+1. The shifted model meets every relaxed target, moved 3 min later, at 20,000 paths.
+2. The config parses: 256.4 / 1849.7, and `None` for the empty keys.
+3. Steps 2 and 3 re-run on 60 runs, as above. The reference day is at 14.0% with 43.7% of
+   cancellations after an ETA rise; every day is within 10–20% except the busiest, at 22.6%.
+4. Tests on the shifted config: the same six modules, 330 tests, 1 failure (the known
+   `wait_normalizer_s`), 1 skipped.
+5. Env-driven against stock greedy: checked on a training day with the first fit (verification 5
+   of the earlier DONE). The shift changes two config numbers and no code path, so it was not
+   repeated.
+
+Run folders (git-ignored): the 60 `p2_26_shift3_*` runs, plus the first fit's 61 (`p2_26_ref_*`,
+`p2_26_<day>_*` and one env-driven folder). The first fit's runs are superseded and can be deleted.
+
+**Stopping here.** No commits made (§0).
+
+---
+
+## Record: how the cancellation level was lowered after the first fit, and how to lower it further — 2026-12-31 22:52 (Ritun's request)
+
+Ritun asked for a detailed record, so that the level can be lowered again if needed. Everything
+below refers to the reference config `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`
+as committed with P2.26.
+
+### The lever: move both wait bounds later by the same amount
+
+The quality the rider judges is `q(W) = +1` up to `w1`, linear to −1 at `w2`, −1 beyond, where
+`W = remaining wait + β·lateness`. Moving both bounds later by Δ gives
+`q(W; w1 + Δ, w2 + Δ) = q(W − Δ; w1, w2)`. **A rider then behaves as if every wait were Δ shorter,
+i.e. tolerates Δ more**, and nothing else changes: memory, noise, threshold, broken-promise weight,
+timing and reaction speed all stay as fitted.
+
+- The design targets keep holding, with every wait Δ later. Checked for Δ = 3 min:
+  `dev/fit_diffusion_model.py report --shift-min 3`, all relaxed targets met at 20,000 paths.
+- The one small difference: the final Δ minutes of a wait, when W < Δ, read +1 under both settings,
+  so no cancellation happens there either way.
+
+### What was done
+
+| | `waiting_time_lower_bound` | `waiting_time_upper_bound` | other keys |
+|---|---|---|---|
+| first fit (P2.26 step 1, option A) | 76.4 | 1669.7 | ρ 0.996386, σ² 103.13, θ −220.82, β 0.76, dt 1, remaining wait; upper threshold and deadline empty; ETA 10 s |
+| **committed (option 2, Δ = +3 min)** | **256.4** | **1849.7** | unchanged |
+
+### How large the effect was
+
+Offline, the reference day's real quote mix with ETAs never changing (`fit_diffusion_model.py`,
+6,000 paths; Δ = total shift from the first fit):
+
+| Δ | P(cancel) at quoted 10 / 15 / 20 / 25 / 30 / 35 min | reference-day quote mix | +10 min rise | +5 min rise | improvement case |
+|---|---|---|---|---|---|
+| 0 | 2.8 / 10.3 / 31.1 / 64.1 / 90.8 / 97.8 % | 11.9 % | 55.2 % | 11.1 % | 24.9 % |
+| +1 min | 2.1 / 7.9 / 26.0 / 57.4 / 86.9 / 97.0 % | 10.4 % | 46.9 % | 8.4 % | 21.1 % |
+| +2 min | 1.5 / 6.0 / 21.4 / 50.2 / 82.5 / 96.0 % | 9.3 % | 39.6 % | 6.2 % | 17.4 % |
+| **+3 min** | 1.2 / 4.9 / 17.0 / 44.0 / 77.2 / 94.4 % | 8.3 % | 32.6 % | 4.4 % | 14.3 % |
+| +4 min | 0.8 / 3.7 / 13.8 / 37.8 / 71.2 / 92.4 % | 7.2 % | 25.9 % | 3.2 % | 11.8 % |
+
+In the simulation (stock greedy, declines off, seeds 42–51; cancellations as a share of accepted
+riders):
+
+| day | requests | Δ = 0 | Δ = +3 min | change | per minute |
+|---|---|---|---|---|---|
+| 2024-04-16 | 356 | 12.9 % | 10.9 % | −2.0 | −0.7 |
+| 2024-01-09 | 406 | 17.4 % | 13.9 % | −3.5 | −1.2 |
+| 2024-06-20 (ref) | 445 | 17.9 % | 14.0 % | −3.9 | −1.3 |
+| 2024-09-18 | 456 | 19.7 % | 15.8 % | −3.9 | −1.3 |
+| 2024-10-31 | 554 | 21.8 % | 18.1 % | −3.7 | −1.2 |
+| 2024-06-06 | 634 | 26.4 % | 22.6 % | −3.8 | −1.3 |
+
+Three things limited the fall:
+- **Feedback from the service.** Fewer cancellations mean more riders served: reference 363.5 →
+  380.3, busiest 461 → 485. Mean waits then rise (reference 561 → 621 s, busiest 627 → 711 s), which
+  wins back part of the cancellations. The busiest day came down to 22.6% against an expected ~20%.
+- **Same-step pushes are a floor the shift barely touches.** On the reference day about 19 riders a
+  day are pushed more than 5 min before they first react, and 77% of them still cancel
+  (14.7 a day, about 3.3 points of the 14.0%). Only operator behaviour (an RL policy, or a change to
+  how the heuristic inserts) lowers these.
+- **The quietest day fell least** (−0.7 points a minute). Its waits are short and sit mostly below
+  the curve's steep part.
+
+**Rough guide for further shifts** (linear from the above; the response may flatten as pushes
+become a larger share):
+
+| Δ | quietest | reference | busiest |
+|---|---|---|---|
+| +4 min | ~10.2% | ~12.7% | ~21.3% |
+| +5 min | ~9.5% | ~11.4% | ~20.0% |
+
+What also moves with Δ: the +10 min rise case (55% → 33% at +3 → 26% at +4) and the +5 min rise
+case (11% → 4% → 3%), so small delays matter less as Δ grows. The step-2 check, at least a
+quarter of cancellations after an ETA rise of 3 min or more, went *up* (39.3% → 43.7% on the
+reference day), because quote-driven cancellations fall faster than delay-driven ones.
+
+### How to lower it further (recipe)
+
+1. **Config.** For a total shift of S minutes from the first fit, set
+   `waiting_time_lower_bound = 76.4 + 60·S` and `waiting_time_upper_bound = 1669.7 + 60·S`:
+   S = 4 gives 316.4 / 1909.7, S = 5 gives 376.4 / 1969.7. Edit those two lines and the `##3`
+   section header only.
+   - The file has CRLF line endings and no final newline: edit bytes, not text (as P2.26 did with
+     a short Python byte replacement).
+   - Then check the parse: `src.rl_gym.evaluate._base_scenario_parameters()` must return the new
+     numbers and `None` for the three empty keys.
+2. **Offline check.** Write the new values into a params JSON, as
+   `studies/example_study/results/p2_26_analysis/config_values_shift3.json` with the two bounds
+   changed, then run:
+
+       python dev/fit_diffusion_model.py report --mix studies/example_study/results/p2_26_analysis/offered_waits_p2_23.csv --params <new>.json --paths 20000 --shift-min S
+       python dev/fit_diffusion_model.py report --mix <same> --params <new>.json --paths 20000 --out <curve>.json
+
+   - The first must still meet every target (they hold S minutes later).
+   - The second gives the constant-ETA curve at real waits, for the comparison in step 3.
+   - If `offered_waits_p2_23.csv` is gone (the folder is git-ignored), rebuild it with
+     `fit_diffusion_model.py mix --runs <ten decline-off reference-day runs>`.
+3. **Simulation.** Run the six days (2024-06-20 and the five training days 2024-04-16, 2024-01-09,
+   2024-09-18, 2024-10-31, 2024-06-06) × seeds 42–51 under `caffeinate -i`, six at a time:
+
+       python studies/example_study/results/p2_26_analysis/p2_26_runs.py run --tag p2_26_shiftS --day <day> --seed <seed>
+       python studies/example_study/results/p2_26_analysis/p2_26_runs.py analyze --tag p2_26_shiftS --fit <curve>.json
+
+   - `p2_26_runs.py` runs stock FleetPy with `day_dir_name = corpus` for training days: the
+     stock-greedy harness refuses training days by design.
+   - A read-only hook records each rider's first-read pickup, used to count same-step pushes.
+   - Look at: the share per day against 10–20%, the share after ETA rises (at least 25%), and the
+     timing (median 3–5 min, at most 10% in the first minute, at most 5% in the last 2 min).
+   - About 25 minutes on this machine.
+4. **Tests.** Run `tests.test_diffusion_model`, `test_rl_gym_rolling_stats`,
+   `test_rider_decline_model`, `test_rl_gym_reward`, `test_rl_gym_kpis` and
+   `test_rl_gym_env`. Only the known `wait_normalizer_s` failure is expected until that question
+   is settled.
+5. **Record it.** Update spec §2.3 and §2.8, where the bounds appear, and the option-2 note under
+   P2.26's targets; add a log entry and commit.
+
+### Other levers, and why they were not used
+
+- **β (broken-promise weight, 0.76).** Lowering it cuts delay-driven cancellations only. It weakens
+  the reaction to broken promises, which Ritun wanted strong, and the +10 min rise target. The
+  after-ETA-rise share (43.7%) leaves room if needed.
+- **θ (threshold, −220.82).** More negative lowers everything, but also slows decisions (the timing
+  targets) and changes the curve's shape: it needs a refit (`fit_diffusion_model.py fit`), not a
+  one-line change.
+- **σ² (noise).** Sets how wide the uncertain band is, not mainly the level; it also needs a refit.
+- **Operator side.** A lower `op_max_wait_time` means fewer long quotes, but it is outside the
+  cancellation model, changes rejections, and is tied to the open `wait_normalizer_s` question.
+  The same-step pushes above are also operator behaviour.
+
+### Files
+
+- Committed: `dev/fit_diffusion_model.py`, the config, the spec, this log.
+- Git-ignored, on this machine only: `studies/example_study/results/p2_26_analysis/`, which holds
+  the search and fit outputs, `fit_A.json`, `config_values*.json`, the 20,000-path reports,
+  `offered_waits_p2_23.csv`, `p2_26_runs.py`, `step2_analysis.txt` and `step3_analysis.txt`
+  (first fit), and `shift3_analysis.txt` (final).
+- Run folders kept: the 60 `p2_26_shift3_*` (final).
+- Run folders deleted: the first fit's 61. Their per-day results are in `step2_analysis.txt`,
+  `step3_analysis.txt` and the tables above.

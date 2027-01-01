@@ -39,17 +39,19 @@ op_depot_file,depots.csv
 op_min_soc_after_planstop,0.5
 op_n_charge_station_query,5
 op_n_charge_offer_per_station,5
-##3,Cancellation diffusion model
-waiting_time_lower_bound,700
-waiting_time_upper_bound,1500
-diffusion_model_time_step,0.05
-max_decision_time,30
-decision_feedback_rate,0.99
-random_term_variance,5
-decision_threshold_upper,80
-decision_threshold_lower,-80
-max_dec_time_def_state_lower_bound,-7
-ETA_update_interval,20
+##3,Cancellation diffusion model - P2.26 fit with both wait bounds 3 min later (option 2): remaining wait plus broken-promise term; an empty upper threshold or max decision time means off
+waiting_time_lower_bound,256.4
+waiting_time_upper_bound,1849.7
+diffusion_model_time_step,1
+max_decision_time,
+decision_feedback_rate,0.996386
+random_term_variance,103.13
+decision_threshold_upper,
+decision_threshold_lower,-220.82
+max_dec_time_def_state_lower_bound,
+ETA_update_interval,10
+gdm_wait_measure,remaining
+gdm_broken_promise_weight,0.76
 ##4,Fleet configuration
 op_act_fs_file,example_active_fleetsize.csv
 op_dyn_fs_method,TimeBasedFS

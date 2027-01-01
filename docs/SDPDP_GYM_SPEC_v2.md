@@ -259,7 +259,8 @@ accepts under either model: the no-show is the uncertainty they carry.
   ```
 
   rising linearly to 1 at `rider_decline_max_wait_time`. Its lower bound is the same key the
-  diffusion cancellation model uses (below).
+  diffusion cancellation model uses (below). Since P2.26 that key is set for the diffusion model
+  (256.4 s), so selecting `ramp` again needs a lower bound of its own (§2.8).
 - **`logit`** -- added after Phase 2. Every offer takes a draw, and the rider declines with
   probability
 
@@ -295,7 +296,9 @@ post-match cancellation. The slope at the midpoint, 1/800 per second, equals the
 seeds on the reference day these values gave about 123 declines and 30 post-match cancellations a
 day, against the ramp's 121 and 25. The first values tried, 600 / 120, gave about 240 declines and
 2 cancellations: a midpoint well below 1100 s screens out the riders who would later cancel, and
-so all but removes post-match cancellation as an uncertainty.
+so all but removes post-match cancellation as an uncertainty. *(These are the diffusion model's
+values at the time. P2.25 changed the model and P2.26 refitted it (§2.8), so the 1100 s midpoint
+no longer matches anything in it.)*
 
 Accepted → `user_confirms_booking` → `assign_vehicle_plan` commits the plan from
 `tmp_assignment`. Declined → `user_cancels_request`, `tmp_assignment` discarded.
@@ -345,7 +348,7 @@ Callers live in `FleetSimulationBase.update_sim_state_fleets` around lines 647
 | Uncertainty | Implemented? | Where |
 |---|---|---|
 | Travel time | Yes | `NetworkBasic`, `stochastic_tt = TRUE`. Every edge is redrawn at `start_time` and every `sto_tt_update_interval` seconds (600) after it, with no end, so the post-`end_time` tail is redrawn too. Vehicles move on the draws; operator routing uses `operator_exp_tt` (below). |
-| Post-match booking cancellation | Yes | `FleetSimulationBase._check_request_cancellations_diffusion_model`, with the diffusion model in `RequestBase.decision_model`. Since P2.25 the rider can judge the remaining wait plus a broken-promise term (`gdm_wait_measure = remaining`, `gdm_broken_promise_weight`; the ETA follows the overdue rule `max(planned pickup, now)`), and `decision_threshold_upper` and `max_decision_time` can be left empty: no final keep and no deadline, so reaching `decision_threshold_lower` is the cancellation. With those keys absent the model is the one before P2.25, draw for draw. The reference config switches in P2.26. |
+| Post-match booking cancellation | Yes | `FleetSimulationBase._check_request_cancellations_diffusion_model`, with the diffusion model in `RequestBase.decision_model`. Since P2.25 the rider can judge the remaining wait plus a broken-promise term (`gdm_wait_measure = remaining`, `gdm_broken_promise_weight`; the ETA follows the overdue rule `max(planned pickup, now)`), and `decision_threshold_upper` and `max_decision_time` can be left empty: no final keep and no deadline, so reaching `decision_threshold_lower` is the cancellation. With those keys absent the model is the one before P2.25, draw for draw. The reference config uses the revised model since P2.26, with parameters fitted to design targets (§2.8; §8, P2.26). |
 | Rider no-show | Yes | `BasicRequest_no_show`, `PoolingIRSOnly.sim_veh_no_show_requests_cleanup` |
 | **Service duration at stops** | **Yes — boarding drawn per request, alighting from the data** | **Boarding:** with `draw_stochastic_PU = TRUE`, `BasicRequest_no_show.sample_PU_duration` (`TravelerModels.py`) draws each request's `duration_pudo_boarding` from a gamma fit in minutes (`PU_gamma_dist_shape` 0.800782948, `PU_gamma_dist_loc` 0, `PU_gamma_dist_scale` 1.082305279), times 60 for seconds: mean 52.0 s, median 32.6 s. **Alighting:** `duration_pudo_alighting` still comes from the demand file column `pudo_alighting_duration` (a constant 30 s on `2024-06-20.csv`). Both are carried on `PlanRequest` as `real_duration_boarding` / `real_duration_alighting` and set the stop time vehicles actually spend. With `insertion_with_heterogenous_PUDO_duration = FALSE`, the **planner** assumes the constant `op_const_boarding_time = 300.0` while the **realized** duration is the draw. That planner-versus-reality gap *is* the service duration uncertainty. The draws come from numpy's global stream right after `load_demand_file`'s `np.random.seed(1712 × seed)`, one per request in request-time order: deterministic per (day, seed) and identical for greedy and RL on the same pair, but they shift every later draw on that stream (rider decline, the diffusion term, travel time). A non-empty `column_PUDO_duration_boarding` would take precedence over the draw, so it is left empty. *(Changed after Phase 2, commit `1bcccd1`: boarding came from the demand file column `actual_pudo_boarding_duration` — mean 56 s, range 0–473 s on `2024-06-20.csv`. Ritun replaced it with the gamma draw and retired the data-column version.)* |
 
@@ -443,7 +446,8 @@ Key parameters:
 | `time_step` | 10 → 4,480 simulation steps per episode |
 | `op_fleet_composition` | **`default_vehtype:12`** |
 | `op_max_wait_time` | **1500.0** |
-| `waiting_time_lower_bound` | 700.0 |
+| `waiting_time_lower_bound` / `waiting_time_upper_bound` | **256.4 / 1849.7** (diffusion model: fitted in P2.26 as 76.4 / 1669.7, then both 3 min later by Ritun's option 2; were 700 / 1500) |
+| diffusion model, other keys (P2.26) | `gdm_wait_measure = remaining`, `gdm_broken_promise_weight = 0.76`, `diffusion_model_time_step = 1`, `decision_feedback_rate = 0.996386` (memory 277 s), `random_term_variance = 103.13`, `decision_threshold_lower = −220.82`; `decision_threshold_upper`, `max_decision_time` and `max_dec_time_def_state_lower_bound` empty (off); `ETA_update_interval = 10` |
 | `rider_decline_model` | **`none`** (P2.23; `logit` and `ramp` still selectable, §2.3) |
 | `rider_accept_w50` / `rider_accept_scale` | 1100 / 200 (logit only; unread under `none`) |
 | `rider_decline_max_wait_time` | 1500.0 (ramp only; unread under `none`) |
@@ -458,7 +462,10 @@ resolved internally generate no step (§1), and on the baseline that was about 9
 
 Under the **ramp** model, because `rider_decline_max_wait_time = 1500` and
 `waiting_time_lower_bound = 700`, the rider-decline window from §2.3 is only 800 s wide: decline
-probability is 0 at an offered wait of 700 s and 1 at 1500 s. The **logit** model, which the
+probability is 0 at an offered wait of 700 s and 1 at 1500 s. *(That was the case until P2.26.
+The ramp shares `waiting_time_lower_bound` with the diffusion model, which P2.26 set to
+256.4 s. Selecting `ramp` again would give a window of 256.4–1500 s unless it gets a bound of its
+own.)* The **logit** model, which the
 reference config selected until P2.23 turned declines off, has no such window: with `rider_accept_w50 = 1100` and
 `rider_accept_scale = 200` the decline probability is 0.4% at 0 s, 12% at 700 s, 50% at 1100 s and
 88% at 1500 s. Every observation normalizer must read these from `scenario_parameters`.
@@ -4323,10 +4330,22 @@ depend strongly on the wait and on changes in it, without becoming a fixed cut-o
 2. **Timing, ETA never changes:** median 3–5 min from the quote to the cancellation; at most 10%
    of cancellations within the first minute; at most 5% in the last 2 minutes before pickup.
 3. **Broken promise.** A rider quoted 10 min whose ETA rises 10 min at minute 3: about 55% cancel
-   (against 30% for a 20-min quote), median 2–4 min after the rise. With a 5-min rise at minute
-   3: about 20% (against 10% for a 15-min quote).
-4. **Improvement.** A rider quoted 25 min whose ETA falls to 15 min at minute 2: at most 20%
+   (against 30% for a 20-min quote), median 2–5 min after the rise. With a 5-min rise at minute
+   3: about 13% (against 10% for a 15-min quote).
+4. **Improvement.** A rider quoted 25 min whose ETA falls to 15 min at minute 2: at most 25%
    cancel, counting those who cancelled before the fall.
+
+*(Relaxed by Ritun on 2026-12-31, option A, after step 1 found no parameter set meeting every
+target: the 5-min rise was "about 20%", the reaction "2–4 min" and the improvement "at most 20%".
+A broken-promise term proportional to the lateness cannot make a 5-min rise count relatively more
+than a 10-min one. Faster reaction and the improvement case both need a shorter memory than the
+constant-ETA curve allows. Progress log, "P2.26 — PAUSED".)*
+
+*(Then lowered by Ritun, option 2, 2026-12-31. The fitted model gave 17.9% on the reference day
+and 26.4% on the busiest training day, which is on the high side. Both wait bounds were moved
+3 min later and every other fitted value kept. The design targets above therefore hold with every
+wait 3 minutes later; for example, 10% at a quoted 18 min instead of 15. `dev/fit_diffusion_model.py
+report --shift-min 3` checks that. Progress log, "P2.26 reopened".)*
 5. **Whole system.** Reference day, declines off, stock greedy, 10 seeds: 10–20% of accepted
    riders cancel. As a check, at least a quarter of cancellations come after an ETA rise of 3 min
    or more since the quote.
