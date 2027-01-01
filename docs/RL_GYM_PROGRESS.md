@@ -6063,3 +6063,33 @@ reference day), because quote-driven cancellations fall faster than delay-driven
 - Run folders kept: the 60 `p2_26_shift3_*` (final).
 - Run folders deleted: the first fit's 61. Their per-day results are in `step2_analysis.txt`,
   `step3_analysis.txt` and the tables above.
+
+### The run script moved into `dev/` — 2026-12-31 23:00 (Ritun's request)
+
+`p2_26_runs.py` was only in the git-ignored `studies/example_study/results/p2_26_analysis/`. It
+is now committed as **`dev/p2_26_runs.py`**, and the git-ignored copy is removed. This replaces the
+script path in step 3 of the recipe above. Changes:
+- The repo path comes from the file's location, not a hard-coded home directory.
+- `--tag` is required.
+- A run refuses to overwrite an existing folder of the same name unless `--overwrite` is given:
+  FleetPy empties it.
+- `pairs` prints the 60 "day seed" pairs for `xargs`.
+- The P2.23 comparison is skipped when those runs are absent.
+- The module docstring carries the full 60-run command.
+
+Checked before removing the old copy:
+- `analyze --tag p2_26_shift3` prints exactly the saved `shift3_analysis.txt`.
+- A fresh `run --tag p2_26_devcheck --day 2024-06-20 --seed 42` is byte-identical to
+  `p2_26_shift3_ref_s42` in `1_user-stats.csv`, `2-0_op-stats.csv`, `final_state.csv` and the
+  hook's `p2_26_first_read.json`.
+- Repeating that run stops with `FileExistsError`, and `run` without `--tag` is refused.
+- The test folder was deleted.
+
+Recipe step 3 now reads:
+
+    caffeinate -i sh -c 'python dev/p2_26_runs.py pairs | xargs -n 2 -P 6 sh -c \
+        "python dev/p2_26_runs.py run --tag p2_26_shiftS --day \$0 --seed \$1 > /dev/null 2>&1; echo \$0 \$1 \$?"'
+    python dev/p2_26_runs.py analyze --tag p2_26_shiftS --fit <curve>.json
+
+Still git-ignored and on this machine only: `offered_waits_p2_23.csv`; it can be rebuilt with
+`dev/fit_diffusion_model.py mix`.
