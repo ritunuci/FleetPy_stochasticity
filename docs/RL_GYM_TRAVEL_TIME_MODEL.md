@@ -204,6 +204,22 @@ fresh random nudge that can push it up or down.
 
 Without memory, the same cell would be as likely fast as slow at the next redraw.
 
+The simulation shows this. Below are the four areas with the most driving time on one simulated
+day (reference day, seed 42):
+
+![Congestion factor of four H3 areas over one simulated day, one panel each](figures/travel_time_model/fig2_area_congestion_seed42.png)
+
+*Each area's factor, shown as % slower than the hourly mean and redrawn every 5 minutes.
+Slowdowns build and fade over tens of minutes: area 1 is 90–135% slow around 11:10–11:25 and
+15:55–16:25, area 2 peaks at +148% at 15:20, and area 4 at +158% at 07:45. Over the day each area
+averages close to the hourly mean. Grey bands are the peak windows.*
+
+![Autocorrelation of the log factor by lag, measured against the designed half-life curve](figures/travel_time_model/fig3_memory.png)
+
+*How much of an area's slowness is left after a lag, measured over 37 areas and 10 seeds: 0.83
+after 5 minutes, 0.69 after 10, 0.47 after 20 and 0.20 after 40. The design values are 0.84,
+0.71, 0.50 and 0.25, and a finite day's path reads slightly low.*
+
 ### How congestion correlates along a route
 
 Two links in the same cell share its factor, so they are slow or fast together. Links in
@@ -282,6 +298,13 @@ with the new peak windows.
 | Link CVs | 6 per-group values, one group inverted | one pair, 0.3 / 0.2 |
 | Redraws per day | 75 | 150 (+2.5 s per episode) |
 
+![Leg-time CV by planned leg length for the old model, the new model and the real 2024 trips](figures/travel_time_model/fig1_leg_cv_by_length.png)
+
+*How much a leg's travel time varies (CV of actual ÷ planned), by planned length. The new model
+lies between the old model and the real 2024 SV Hopper trips at every length, and meets the 0.25
+target on 5–10-minute legs. The real figures include boarding noise and fixed location effects,
+so they are an upper bound for travel time.*
+
 - **A realistic size of ETA error.** Riders now see pickup times that drift the way real ones do.
   That gives lateness, and with it the cancellation model, a real part in the system, instead of
   travel time being the weakest uncertainty.
@@ -308,6 +331,35 @@ with the new peak windows.
 - **The change is small and can be switched off.** It adds a few config keys and one extra draw
   per cell per redraw. With the keys absent, the simulation reproduces the old model draw for
   draw.
+
+### Figures from step 2
+
+The figures below use the same runs as the table: the reference day, stock greedy, seeds 42–51,
+against the old model with the same peak windows.
+
+![Correlation of a vehicle's slowness over the last 10 minutes with its next 10 and 20 minutes](figures/travel_time_model/fig4_predictability.png)
+
+*The learnable signal. A vehicle's slowness, log(actual ÷ planned), over its last 10 minutes
+correlates 0.295 with its next 10 minutes and 0.253 with its next 20. Under the old model it
+predicts nothing (0.004 and −0.005). Without the memory it is 0.03.*
+
+![Leg-time CV by hour of day, old and new model](figures/travel_time_model/fig5_leg_cv_by_hour.png)
+
+*How much legs of 3–15 minutes vary, by the hour they start. The new model averages 0.24 against
+0.14, and both models peak at 15:00. The peak windows (grey) are a little more variable, because
+the link CVs are higher there (0.3 against 0.2).*
+
+![Mean actual over planned travel time by hour of day, old and new model](figures/travel_time_model/fig6_plan_accuracy_by_hour.png)
+
+*Whether the operator's plan is right on average. The new model's actual ÷ planned time averages
+1.000 over the day, against 0.987 before. Single hours wobble by about ±3% with no drift; the
+19:00 point rests on few legs.*
+
+![Percentiles of pickup time minus quoted time, old and new model](figures/travel_time_model/fig7_pickup_minus_quote.png)
+
+*What riders see: pickup time minus the quoted time, over picked-up riders. Both tails widen. The
+90th percentile moves from 2.8 to 4.5 minutes late and the 10th from 1.2 to 2.0 minutes early,
+while the median moves from 2 s to 11 s late.*
 
 ---
 
@@ -464,3 +516,7 @@ on seed 42 reproduced the old model's run byte for byte: `1_user-stats.csv`, `2-
   - `dev/p2_27_check.py` (step 2);
   - `dev/p2_26_runs.py` (the runs, with `--set` and the factor record);
   - `tests/test_correlated_tt.py`.
+- **Figures:** `docs/figures/travel_time_model/` holds copies. They were drawn by
+  `studies/example_study/results/p2_27_analysis/figures/make_figures.py` from the step 2 data
+  beside it, which `../figures.py` extracted from the runs. Those files are git-ignored and on the
+  working machine only.
