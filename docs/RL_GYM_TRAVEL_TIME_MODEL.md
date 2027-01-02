@@ -1,0 +1,391 @@
+# RL Gym — the stochastic travel-time model (P2.27)
+
+**Status.** Ritun settled the design on 2027-01-01, and it is written into spec §8 as P2.27
+(commit `ea57831`). **It is not implemented yet.** Until P2.27 is done, the simulation runs the old
+model described in section 1. The new peak windows (08:00–10:00 and 15:00–18:00) are already in
+the config.
+
+**In short.** Today every road link gets its own independent random travel time every 10 minutes.
+Over a route those draws cancel out, so vehicles arrive almost exactly when planned. The ETA error
+is about half of what the real SV Hopper service shows, and there is nothing for a learning agent
+to anticipate.
+
+The new model keeps each link's own draw but multiplies it by a **congestion factor shared by the
+whole H3 area** the link lies in. That factor does not cancel out along a route. It also **has a
+memory**: a slow area stays slow for a while, losing half its slowness every 20 minutes. Redraws
+happen every 5 minutes, and all roads get one CV pair (0.3 peak, 0.2 off-peak).
+
+The result is a realistic size of ETA error, with the hourly means the operator plans on left
+unchanged, plus a pattern an RL agent can learn that the greedy planner cannot.
+
+---
+
+## 1. The old model, and what was wrong with it
+
+### How it works
+
+- **The draw.** Every 10 minutes (`sto_tt_update_interval` = 600 s),
+  `NetworkBasic.update_network` draws a new travel time for each of the 9,602 edges. Every edge is
+  drawn independently of every other edge and of its own previous draw. Each draw is lognormal.
+  - Its **mean** is the current hour's mean travel time (`hr_h` in `edges.csv`).
+  - Its **CV** (standard deviation ÷ mean) comes from `edges.csv`, set by road group and by
+    period (peak or off-peak):
+
+    | road group | roads | peak CV | off-peak CV |
+    |---|---|---|---|
+    | group_1 | motorway, motorway_link | 0.7 | 0.23 |
+    | group_2 | trunk, primary, secondary (and their links) | 0.7 | 0.1 |
+    | group_3 | tertiary, residential, unclassified (and their links) | 0.3 | 0.9 |
+
+- **Planning against reality.** The operator plans on the hourly means (`operator_exp_tt`), and
+  vehicles drive on the draws. The gap between the two is the travel-time uncertainty the
+  simulation models.
+
+### Problem 1: the draws average out over a route
+
+A vehicle's leg between two stops crosses many links: the median leg is 6.5 minutes over 19
+links. Because each link's draw is independent, some links come out slow and some fast, and they
+cancel. With n similar links of CV c, a leg's CV is about c / √n.
+
+I measured this on the reference day (2024-06-20, 10 seeds, 7,226 driven legs). The leg CV falls
+with the number of links, exactly as independent draws predict:
+
+| leg length | links (median) | old model | real service (2024 trips, section 2) |
+|---|---|---|---|
+| 2–5 min | 11 | 0.21 | 0.39 |
+| 5–10 min | 21 | 0.15 | 0.32 |
+| 10–20 min | 40 | 0.12 | 0.27 |
+| 20–60 min | 69 | 0.09 | 0.22 |
+
+Each link's CV is as configured, up to 0.9. But a typical 5–10-minute leg ends up within ±15% of
+its plan. Real rides between the same two points vary by about 0.2, and by 0.32 overall.
+
+### Problem 2: so travel-time randomness barely matters
+
+Switching stochastic travel times off entirely, so vehicles drive exactly on the hourly means,
+changed the reference day very little:
+
+| | stochastic (old model) | hourly means only |
+|---|---|---|
+| cancellation share | 14.1% | 14.5% |
+| served riders | 380.3 | 378.5 |
+| mean wait | 621 s | 598 s |
+| spread (SD) of pickup minus quote | 153 s | 129 s |
+
+Of the simulation's sources of uncertainty (travel times, boarding times, no-shows and
+cancellations), travel time had the weakest effect on the system.
+
+### Problem 3: nothing for a learning agent to anticipate
+
+Every draw is independent in space and in time. A vehicle that has just run late tells you
+nothing about the next few minutes beyond the current 10-minute window. The only thing an agent
+could learn is to leave general slack.
+
+### Problem 4: the CVs do not fit the network's own congestion
+
+- **They are set per road group only,** so they carry no information about place.
+- **group_3 is inverted.** Residential streets get the network's highest CV (0.9) off-peak,
+  exactly when their hourly means show them at their least congested.
+- **group_2's peak CV is 7 times its off-peak CV.**
+- **The peak windows missed the congestion.** Until 2027-01-01 the peak CV applied from 09:00
+  to 12:00 and from 16:00 to 19:00, but the network's hourly means are slowest at 08:00 and at
+  17:00. Ritun moved the windows to 08:00–10:00 and 15:00–18:00 on 2027-01-01. That change is in
+  the config, and it did not move the cancellation level (60 runs: mean +0.06 points, within
+  noise).
+
+### Problem 5: raising the link CVs cannot fix it
+
+To give a 6.5-minute leg a CV of 0.3 with independent draws, each link would need a CV of about
+1.3. That is an implausibly heavy-tailed draw per link. It would also enlarge the redraw bias found
+in P2.21: vehicles on an edge when it is redrawn switch to the new draw, which makes actual times
+slightly shorter than planned on average (−0.84% of driving time today). That bias grows with the
+square of the CV.
+
+---
+
+## 2. What the real service shows
+
+**The data.** Ritun provided SV Hopper's trip records (`docs/OUTPUT_file.csv`; local only and
+git-ignored, because they contain rider-level records).
+- **The days.** The analysis uses the days that match the simulation's demand: 2024, Tuesday to
+  Thursday, January to October. That is 132 days and 38,399 completed rides.
+- **The rides.** It keeps rides with no other passenger on board that drove close to the network's
+  shortest path: 19,940 rides.
+- **The comparison.** Each ride's pickup-to-drop-off time is compared with the network's
+  fastest-path time on that hour's means.
+
+What it shows:
+- **The hourly means are right on average.** Actual ÷ expected has a median of 0.93–1.00 in every
+  hour from 07:00 to 18:00.
+- **Rides vary about twice as much as the old model gives** (the table above).
+  - About 45% of the variance is fixed per origin–destination pair: places where the network's
+    means are off, and snapping addresses to nodes.
+  - Rides repeated between the same two points vary by about 0.2.
+- **Little of the variation is shared between vehicles.**
+  - Rides from the same area correlate at only about 0.07. They do so equally on the same day and
+    on different days, so this is a fixed location effect, not congestion that comes and goes.
+  - Pooling all years (2022–24) shows a small shared part that fades within 20–30 minutes.
+- **The spread does not grow with the hour or with congestion.** The CV is 0.29–0.34 in every
+  hour, and flat across routes from the least to the most congested.
+- **Speeds by hour:** the slowest morning hour is 08:00 (25 km/h) and the slowest afternoon hour
+  17:00 (23 km/h), against 32 km/h at 07:00. 15:00 and 16:00 are also slow (26 and 25 km/h). The
+  new peak windows follow this.
+- **Caveat.** Timestamps are in whole minutes, and the interval includes boarding and the noise of
+  when the driver presses the button. So the ride spread is an upper bound for pure travel time.
+
+**What the design takes from this:**
+- the size of the error to aim for;
+- the peak windows;
+- no scaling of variability with congestion;
+- a short memory (half after 20 minutes), matching the fade seen in the data.
+
+**Where it departs from the data, on purpose.** In the real service the variation is mostly
+specific to each ride: traffic lights, drivers and routes. FleetPy gives every vehicle on a link
+the same travel time, and Ritun chose not to add variation per vehicle, to keep the model simple.
+In a model at network level, the only way to lift the leg-level error to a realistic size is a
+shared part. So the new model shares more variation between links (and vehicles) in an area than
+Cupertino shows: a shared CV of about 0.30, against at most about 0.1 in the data. The aim is a
+somewhat realistic model that is useful for the RL study, not a replica of Cupertino traffic.
+
+---
+
+## 3. The new model
+
+### In words
+
+- **The link's own draw stays.** Every 5 minutes each link draws a random time around its hourly
+  mean, as before, but with one CV pair for every road: 0.3 in the peak and 0.2 off-peak.
+- **An area factor multiplies it.** Each of the 37 H3 cells (resolution 7, the same areas as the
+  RL zone features) has one congestion factor. Every link in the cell is multiplied by it.
+- **The factor averages 1**, so the hourly means, and the operator's plan, stay right on average.
+- **The factor has a memory.** At each redraw, it keeps part of its previous value and adds a
+  fresh random part. A slow area stays slow for a while, losing half its slowness (in log terms)
+  every 20 minutes.
+
+### The formula
+
+For edge `e` in cell `z(e)`, at redraw window `w`, with `h` the current hour (clamped to 6–20):
+
+```
+T_e,w  = m_e,h · F_z(e),w · ε_e,w
+
+F_z,w  = exp(σ · Z_z,w − σ²/2),            σ² = ln(1 + c_F²)
+Z_z,w  = φ · Z_z,w−1 + √(1 − φ²) · η_z,w,   η ~ N(0, 1); at the first redraw Z ~ N(0, 1)
+φ      = 0.5 ^ (I / H)                      I = redraw interval, H = half-life
+ε_e,w  lognormal, mean 1, CV c_L (peak or off-peak, by the redraw time)
+```
+
+- `m_e,h` is the hourly mean, as before.
+- `m_e,h · ε_e,w` is exactly the old draw, with the new CV pair.
+- `F` and `ε` are independent, and both have mean 1.
+- `Z` is a standard AR(1) process, so `F` has the same spread in every window.
+
+### The values
+
+| setting | value | why |
+|---|---|---|
+| redraw interval `I` | 5 min (was 10) | smoother congestion; see below |
+| area unit | H3 cell (37 cells) | the RL zone features' areas; a typical 5–10-min leg crosses 2 |
+| shared CV `c_F` | about 0.30 (step 1 confirms it) | gives 5–10-min legs a CV of about 0.25 |
+| half-life `H` | 20 min | the fade seen in the real data; gives RL something to learn |
+| link CV `c_L`, every road | 0.3 peak, 0.2 off-peak | replaces the per-group CVs |
+| peak windows | 08:00–10:00 and 15:00–18:00 | the network's and the trips' slowest hours |
+
+### The memory, with an example
+
+Say cell A comes out 30% slow at 08:00. With a 20-minute half-life it is typically about 20% slow
+at 08:10, 14% at 08:20 and 7% at 08:40, fading back towards normal. Each 5-minute redraw adds a
+fresh random nudge that can push it up or down.
+
+Without memory, the same cell would be as likely fast as slow at the next redraw.
+
+### How congestion correlates along a route
+
+Two links in the same cell share its factor, so they are slow or fast together. Links in
+different cells move independently. The link's own draw is the uncorrelated remainder.
+
+These are the correlations between the travel times of two links:
+
+| two links | peak | off-peak |
+|---|---|---|
+| same cell, same window | 0.48 | 0.67 |
+| same cell, 10 min apart | 0.33 | 0.47 |
+| same cell, 20 min apart | 0.23 | 0.33 |
+| different cells, however close | 0 | 0 |
+
+- **A route splits into stretches, one per cell.** A typical 5–10-minute leg has about 21 links
+  in 2 cells.
+- **Consecutive legs of a vehicle that stays in the same area remain linked** through the memory.
+- **Two vehicles in one cell share its factor.** On the same link in the same window they get the
+  same time, as FleetPy already does.
+
+### What still sets the road groups apart
+
+With one CV pair, the groups no longer differ in how unpredictable each link is. They still
+differ in four ways.
+
+- **Speed and the timing of congestion**, from the hourly means (km/h):
+
+  | group | speed limit (avg) | 07:00 | 08:00 | 12:00 | 15:00 | 17:00 | 19:00 |
+  |---|---|---|---|---|---|---|---|
+  | motorway | 92 | 49 | 40 | 48 | 44 | 38 | 54 |
+  | arterial | 61 | 34 | 29 | 34 | 30 | 26 | 36 |
+  | residential | 41 | 29 | 24 | 26 | 22 | 22 | 25 |
+
+- **The size of the swings in seconds.** Slower roads swing more per km: at 17:00 the SD is 28 s
+  per km on motorways, 42 on arterials and 50 on residential streets.
+- **How much routes use them.** Arterials carry 58% of driving time, residential streets 30% and
+  motorways 11%.
+- **How variable their legs are, through geometry.** Residential legs stay within fewer cells, so
+  they keep more of the shared factor. The CV of 5–10-minute legs is 0.27 when they run mostly on
+  residential streets, 0.24 on arterials and 0.23 on motorways.
+
+Giving each group its own link CVs was checked, and it changes leg CVs by at most 0.003 once the
+shared factor is on.
+
+### Why redraw every 5 minutes
+
+- **The memory is unchanged.** It is set as a half-life, so a slow area is just as predictable 10
+  minutes ahead, and the leg spread changes by only about 1%.
+- **Congestion builds and fades in smaller steps.** At a redraw the factor jumps by 0.56 × its
+  spread, against 0.77 at 10 minutes. Five minutes is also the usual step of traffic data (PeMS,
+  for example).
+- **The costs are small:**
+  - Each link's own draw changes twice as often, but it is under a tenth of a leg's variance.
+  - The redraw bias is about −0.48%, against −0.28% at 10 minutes and −0.84% for the old model.
+  - 150 redraws a day at 34 ms each add about 2.5 s to a roughly 35 s episode.
+
+---
+
+## 4. How the new model helps
+
+| | old model | new model (planned; preview figures) |
+|---|---|---|
+| CV of a 5–10-min leg | 0.15 | about 0.25 (real service 0.32; about 0.2 on repeated trips) |
+| CV of a 2–5-min leg | 0.21 | about 0.29 |
+| CV of a 10–20-min leg | 0.12 | about 0.19 |
+| Does recent lateness predict future lateness? | no | yes: half of an area's slowness remains after 20 min |
+| Hourly means (the operator's plan) right on average | yes | yes |
+| Link CVs | 6 per-group values, one group inverted | one pair, 0.3 / 0.2 |
+| Redraw bias (P2.21) | −0.84% of driving time | about −0.48% |
+| Redraws per day | 75 | 150 (+2.5 s per episode) |
+
+- **A realistic size of ETA error.** Riders now see pickup times that drift the way real ones do.
+  That gives lateness, and with it the cancellation model, a real part in the system, instead of
+  travel time being the weakest uncertainty.
+- **Something for the RL agent to learn that greedy cannot.**
+  - Greedy plans every insertion on the hourly means. Lateness a vehicle has already built up is
+    in its plan, but the rest of the route is assumed to run at normal speed.
+  - With the memory, a vehicle that has been running slow is probably in a slow area, and about
+    half of that slowness is still there 10 minutes later.
+  - The agent sees each candidate vehicle's lateness (`lateness_pre`/`lateness_post`) and the
+    fleet-wide wait gap (`wait_gap_30/60`). So it can learn, for example, not to hand a new pickup
+    to a vehicle stuck in a slow area. On a 10-minute pickup that is worth 1–2 minutes, and riders
+    react to ETA rises of 3 minutes or more.
+  - Without the memory this signal would end at the next redraw.
+- **The operator's plan stays unbiased.** Both factors average 1, so the hourly means remain the
+  right plan on average. The redraw bias roughly halves because the link CVs are lower.
+- **The CVs are simpler and no longer contradict the network.** One pair, with peak at or above
+  off-peak, and peak windows that match the slow hours.
+- **The change is small and can be switched off.** It adds a few config keys and one extra draw
+  per cell per redraw. With the keys absent, the simulation reproduces the old model draw for
+  draw.
+
+---
+
+## 5. Limitations and deliberate simplifications
+
+- **More shared variation than Cupertino shows** (a shared CV of about 0.30 against at most about
+  0.1). This makes the environment more learnable than the real service, and studies using it
+  should say so. A sensitivity run with a smaller shared CV, or no memory, is the natural check.
+- **No variation per vehicle.** Real ride-to-ride variation from traffic lights, drivers and route
+  choice is not represented. All vehicles on a link in a window get the same time.
+- **Hard cell borders.** Two adjacent links on either side of a border are independent, and links
+  far apart within one cell are tied.
+- **One factor per cell for everything in it.** Both directions of a road, and motorways and
+  local streets in the same cell, share it. Real commute congestion is often one-directional and
+  follows a motorway corridor across cells.
+- **The peak's extra variability is link noise, not shared congestion.** So links correlate less
+  in the peak (0.48) than off-peak (0.67). In a real city, peak congestion is the more shared
+  kind. An alternative was considered (section 6).
+- **The variability does not scale with congestion.** That matches the trips, which show flat
+  spread, but not the common finding elsewhere that more congested roads vary more.
+- **The values are designed, not fitted to traffic data.** They are anchored to the network's
+  hourly means and to the trips.
+
+---
+
+## 6. Alternatives considered, and why not
+
+| alternative | why not |
+|---|---|
+| Raise the link CVs | needs about 1.3 per link; heavy tails; redraw bias grows with CV² |
+| A shared CV that scales with each area's congestion | the trips show no rise of spread with the hour or with route congestion; more machinery (an index per area and hour, a baseline, smoothing of jumpy hourly means) |
+| A separate factor for motorways and other roads | only useful with congestion scaling; SV Hopper legs spend about 5% of their time on motorways |
+| Correlation between neighbouring cells | softens the hard borders, but adds complexity; left for later if needed |
+| Variation per vehicle (each vehicle's leg gets its own draw) | closest to the trips, but it needs changes where vehicles move and complicates the model; Ritun ruled it out |
+| Moving the peak/off-peak difference from the links to the shared factor (links 0.2 in all hours, shared CV 0.31 peak / 0.30 off-peak) | gives the same leg CVs with peak links more correlated (0.69 against 0.67); recommended, but the one pair was chosen |
+| Keep 10-minute redraws | works, but congestion jumps in larger steps; 5 minutes costs little |
+| A model without CVs: incidents, traffic states per area, replaying historical days, resampling the trips, simulated background traffic | each needs data we don't have (daily link speeds), harder tuning, or variation per vehicle; CVs give direct control of the spread, and the trips' spread looks roughly lognormal |
+
+---
+
+## 7. Configuration (planned)
+
+New keys get `G_` constants. With them absent, the old model runs draw for draw.
+
+| key | meaning | planned value |
+|---|---|---|
+| `sto_tt_update_interval` (existing) | seconds between redraws | 300 (was 600) |
+| `sto_tt_shared_factor` | `none` or `cell` | `cell` |
+| `sto_tt_shared_cv` | the shared factor's CV | about 0.30 |
+| `sto_tt_shared_half_life` | the memory's half-life, in seconds (0 means no memory) | 1200 |
+| `sto_tt_link_cv_peak`, `sto_tt_link_cv_offpeak` | one link-CV pair for every edge, replacing `edges.csv`'s CVs (both or neither) | 0.3, 0.2 |
+| `morning_hr_start/end`, `evening_hr_start/end` (existing) | peak windows, both ends inclusive | 28800/35999, 54000/64799 (already set) |
+
+- `edges.csv` is not edited. Its per-group CVs stay as `calibration_project` generates them.
+- Each redraw makes 37 cell draws first, in sorted cell order, then the edge draws, all on the
+  global `np.random`.
+
+---
+
+## 8. How it will be checked
+
+**Targets:**
+1. a CV of about 0.25 for 5–10-minute legs, in both periods. For a 10-minute leg, that means 1 in
+   10 takes over 13.3 minutes, and 1 in 10 under 7.1;
+2. each cell's factor correlates at 0.5 after 20 minutes;
+3. actual ÷ expected stays within 1% of the old model's (0.989).
+
+**Steps:**
+1. **Offline:** draw the model along the routes vehicles drove in the reference-day runs, and
+   confirm the shared CV.
+2. **Simulation:** the reference day, 10 seeds, against the current model's runs. It reports:
+   - the leg CV by length and period;
+   - the factor's memory;
+   - cancellations, lateness and the spread of pickup times;
+   - **the predictability check:** how well a vehicle's lateness over the past 10 minutes predicts
+     its next 10–20 minutes, with the memory on and off. If the prediction is weak even with
+     memory, the memory adds little for RL.
+3. **The cancellation level:** more lateness will raise cancellations. If a day leaves 10–20%,
+   the level is re-tuned by shifting both wait bounds of the cancellation model (the P2.26
+   recipe).
+
+**Ritun decides** the shared CV after step 1, whether to keep the memory after step 2, and any
+shift in step 3.
+
+---
+
+## Sources
+
+- **Spec:** `docs/SDPDP_GYM_SPEC_v2.md` — §8 P2.27 (the work item) and §2.5 (the travel-time
+  model and the peak windows).
+- **Progress log:** `docs/RL_GYM_PROGRESS.md`:
+  - "Check: do per-link travel-time draws average out over a route?" (2026-12-31);
+  - "Groundwork for P2.27…" (2027-01-01);
+  - "Peak windows moved to Ritun's values; the real SV Hopper trips checked…" (2027-01-01);
+  - "P2.27 rewritten as a minimal model" (2027-01-01).
+- **Scripts and outputs** (git-ignored, on the working machine only):
+  - `studies/example_study/results/cv_check_analysis/` for the route CVs, the previews of the new
+    model, link correlations, road groups and the redraw interval;
+  - `studies/example_study/results/trip_data_analysis/` for the real trips.
