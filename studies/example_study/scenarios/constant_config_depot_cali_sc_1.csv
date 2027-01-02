@@ -81,13 +81,13 @@ lower_bound_black_box_PUDO_dur,10
 ##9,Stochastic no-show config
 no_show_wait_time,180
 no_show_feature,TRUE
-##10,Peak and Offpeak hr config
-morning_hr_start,32400
-morning_hr_end,43200
+##10,"Peak and off-peak windows, in seconds, both ends inclusive (Ritun, 2027-01-01): AM peak 08:00 up to 10:00, PM peak 15:00 up to 18:00, off-peak otherwise"
+morning_hr_start,28800
+morning_hr_end,35999
 afternoon_hr_start,
 afternoon_hr_end,
-evening_hr_start,57600
-evening_hr_end,68400
+evening_hr_start,54000
+evening_hr_end,64799
 ##11,"Rider decline model: none, ramp (waiting_time_lower_bound to rider_decline_max_wait_time) or logit (rider_accept_w50, rider_accept_scale), in seconds"
 rider_decline_model,none
 rider_decline_max_wait_time,1500

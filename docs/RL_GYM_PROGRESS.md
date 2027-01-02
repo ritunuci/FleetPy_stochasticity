@@ -6237,3 +6237,473 @@ hourly means the operator plans with). `cv_check_analysis/run_tt_off.py`, runs
   features; median 158 edges and 27 km of road per cell) would be the natural spatial unit.
 
 The 10 `cv_tt_off_ref_*` run folders are kept for now (git-ignored).
+
+## Groundwork for P2.27: how a shared factor correlates links, the CVs against the network's own congestion, and the revised design — 2027-01-01 15:15 (Ritun's questions; P2.27 not started)
+
+P2.27 was written into spec §8 earlier today (uncommitted). Ritun then asked:
+- how links correlate over a route under it;
+- whether the current CVs are okay;
+- how congestion levels in the H3 cells could be inferred for Cupertino (the SV Hopper service
+  area), or whether real conditions can be ignored.
+
+He then asked for P2.27 to be revised as proposed, and for this entry. Nothing in `src/` or the
+config changed. The scripts are in `studies/example_study/results/cv_check_analysis/`
+(git-ignored), each with a `.txt` of its output: `cells_per_leg.py`, `hourly_profile.py` and
+`shared_cv_preview.py`.
+
+### How links correlate under a shared factor
+
+With `T = m · F · ε`, the two factors of mean 1 and independent, take links i and j with total CVs
+c_i and c_j:
+
+| pair of traversals | correlation |
+|---|---|
+| in different units | 0, however close |
+| same unit, same window | c_F² / (c_i · c_j) |
+| same unit, k windows apart | about φᵏ · c_F² / (c_i · c_j) |
+| today, any pair | 0 |
+
+- **A route breaks into stretches, one per unit.** Links within a stretch move together, and the
+  stretches move independently.
+- **Under the first draft the file's CVs would set the correlations.** That draft read the file's
+  CVs as each link's total (its recommended mode). With c_F 0.3 at peak this gives:
+  - 0.18 between two motorway or arterial links (CV 0.7);
+  - 0.43 between an arterial and a residential link (0.3);
+  - 1.0 between two residential links.
+
+  The per-group CVs, not traffic, would decide these.
+- **Other flaws:**
+  - Cell borders are hard.
+  - Freeway and local streets in one cell share one factor.
+  - Both directions of a road share it.
+
+### How much a shared factor averages out over a leg
+
+The P2.26 reference-day routes, 7,226 legs (as the 2026-12-31 check). "Share kept" is
+`√(Σ share_u²)`, the RMS over legs, where share_u is a leg's expected time in unit u. It is the
+share of c_F a leg keeps when the units' factors are independent and equal in CV.
+
+| leg length | legs | links (median) | cells (median) | share kept, per cell | units (median), cell × class | share kept, cell × class | time on motorways |
+|---|---|---|---|---|---|---|---|
+| < 1 min | 340 | 2 | 1 | 0.99 | 1 | 0.99 | 1% |
+| 1–2 min | 537 | 4 | 1 | 0.98 | 1 | 0.96 | 4% |
+| 2–5 min | 1,776 | 11 | 1 | 0.90 | 2 | 0.89 | 2% |
+| 5–10 min | 2,712 | 21 | 2 | 0.78 | 2 | 0.77 | 5% |
+| 10–20 min | 1,690 | 40 | 4 | 0.60 | 4 | 0.58 | 14% |
+| 20–60 min | 171 | 69 | 7 | 0.45 | 9 | 0.40 | 35% |
+
+- **Correction to the first P2.27 draft.**
+  - The draft said a leg's CV "levels off near F's CV", and target 1 asked it to level off with
+    leg length. That holds only below about 5 min.
+  - Longer legs cross more units, so the F part still falls with length, by units instead of by
+    links. Between 5–10-min and 20–60-min legs it falls from 0.77 to 0.40 of c_F.
+  - What rises is the level. The revised text says so.
+- **Separating motorways from other roads costs little averaging** (0.78 → 0.77 at 5–10 min).
+  Typical legs spend little time on motorways.
+- There are 58 units: 37 cells, 24 of them with motorway edges, and 3 with motorway edges only.
+
+### The committed CVs against the network's own congestion
+
+The congestion index is Σ hr_h / Σ free-flow time, where free-flow time is `distance /
+max_speed_mps`, summed over the edges. "CV drawn" is by the redraw time. The peak windows are
+32400–43200 and 57600–68400 with both ends inclusive, so at 12:00 and 19:00 only the first window
+draws the peak CV (*).
+
+| hour | 07 | 08 | 09 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| group_1 (motorway) | 1.89 | 2.32 | 2.03 | 1.81 | 1.91 | 1.94 | 2.00 | 1.99 | 2.12 | 2.09 | 2.40 | 2.15 | 1.72 |
+| group_2 | 1.77 | 2.06 | 1.82 | 1.79 | 1.78 | 1.76 | 1.74 | 1.96 | 2.00 | 2.06 | 2.37 | 2.00 | 1.70 |
+| group_3 | 1.44 | 1.69 | 1.54 | 1.57 | 1.60 | 1.62 | 1.61 | 1.69 | 1.85 | 1.79 | 1.92 | 1.67 | 1.69 |
+| all | 1.60 | 1.89 | 1.69 | 1.67 | 1.70 | 1.71 | 1.69 | 1.82 | 1.93 | 1.92 | 2.13 | 1.84 | 1.69 |
+| CV drawn | off | off | peak | peak | peak | peak* | off | off | off | peak | peak | peak | peak* |
+
+Hours 0–6 and 20–23 are 1.28 for every group, a uniform night value. The simulation runs from
+07:00 to 19:27 (`end_time` 70000).
+
+- **08:00 draws the off-peak CV.** It is the slowest morning hour overall, and the worst hour
+  on motorways (2.32).
+- **10:00–12:00 draw the peak CV**, yet they sit at the 13:00 level.
+- **15:00 draws the off-peak CV**, yet it is as slow as 16:00.
+- **group_3 gets its highest CV, 0.9, off-peak**, when its means show it at its least congested.
+- **Where the windows come from.** They are the config keys `morning_hr_start/end` and
+  `evening_hr_start/end`. They also set the evaluation's peak KPIs (`src/evaluation/standard.py`
+  and `standard_with_peak.py`).
+- **The hourly means are jumpy per edge.** Between consecutive hours (07–20):
+  - the median |log change| is 0.102, about 11%;
+  - the 90th percentile is 0.767, a factor of 2.15.
+
+  In conversation I first gave this as "a factor of 2.2 or more"; 2.15 is the measured value.
+
+### Congestion by H3 cell
+
+- **Each cell's index at its worst hour** (07–19) ranges from 1.67 to 2.81, with a median of 2.18.
+- **Worst hours:**
+  - 17:00 for 20 cells;
+  - 08:00 for 5, including all three motorway-only cells;
+  - 15:00 for 5 and 16:00 for 3;
+  - 19:00 for 2;
+  - 12:00 and 14:00 for 1 each.
+- **The shared CV the revised P2.27 would give:** c_F = κ (I − I_0) / I at κ 0.75. Here I_0 is
+  the unit's lowest index over the 24 hours, which is 1.28 for the median unit and 1.11 at the
+  lowest.
+
+  | hour | 07 | 08 | 09 | 12 | 15 | 17 | 19 |
+  |---|---|---|---|---|---|---|---|
+  | median unit | 0.14 | 0.26 | 0.22 | 0.20 | 0.27 | 0.30 | 0.19 |
+  | range across the 58 units | 0.00–0.37 | 0.08–0.44 | 0.00–0.41 | 0.00–0.39 | 0.05–0.43 | 0.10–0.48 | 0.18–0.29 |
+
+  **Motorway units run higher.** At 17:00 their median delay share (I − I_0) / I is 0.52,
+  against 0.37 for the other units. The motorway medians also dip at 10:00 (0.25, between 0.43
+  and 0.39), which reflects the jumpy hourly means.
+
+### Data sources, and whether real conditions can be ignored (as told to Ritun)
+
+- **Recommended: derive c_F from the network's own hourly means.** Empirical studies report that
+  the SD of travel time grows roughly in proportion to mean delay (Eliasson for Stockholm;
+  Mahmassani and colleagues for US networks). I quoted these from memory; check them before
+  citing.
+- **What the hourly means cannot show** is persistence (φ) and how far congestion spreads.
+  Possible sources:
+  - Caltrans PeMS: free 5-minute detector speeds, for I-280 and SR-85 only;
+  - SV Hopper trip timestamps, if `calibration_project` has them, which would give the leg-level
+    target directly;
+  - commercial probe data (INRIX, HERE, TomTom, Google), which has cost and licence limits.
+- **The stance.** For the gym, exact Cupertino values are not needed, as with cancellations, where
+  the targets are designed. What is kept:
+  - a plausible size of ETA error;
+  - the right structure: shared in space, persistent in time, and larger where and when roads are
+    congested;
+  - a sensitivity run with low and high κ and φ.
+
+### P2.27 revised in the spec (uncommitted, together with the first draft)
+
+- **The shared CV:** c_F(u,h) = κ (I_u,h − I_u,0) / I_u,h, with one scale κ
+  (`sto_tt_shared_scale`). It replaces `sto_tt_shared_cv_peak/offpeak`.
+- **The unit:** cell × {motorway, other} is recommended (58 units). `sto_tt_shared_factor` takes
+  `none`, `cell` or `cell_class`.
+- **F's AR(1) is standardised**, with Z standard and σ applied per window. This settles the first
+  draft's open detail, how to keep E[F] = 1 and the CV across a change of period.
+- **Each link's own part:** `sto_tt_link_cv_mode` takes `uniform` (recommended, with
+  `sto_tt_link_cv`) or `file_total`. This replaces the draft's `total|idiosyncratic`.
+- **Target 1** is now set by hour, for 5–10-min legs: about 0.25 at 17:00 and 0.15 at midday. The
+  level-off claim is gone.
+- **The decisions are now:**
+  1. the unit;
+  2. the targets;
+  3. the delay base (new);
+  4. each link's own part, which absorbs group_3's inversion;
+  5. neighbour correlation.
+- **"Not in this item" adds** the peak-window keys and the evaluation's peak KPIs, and a check
+  against real data.
+- **The commit message** is now `RL-GYM: correlated travel-time variability (shared factor per
+  area, scaled by congestion)`.
+
+## Peak windows moved to Ritun's values; the real SV Hopper trips checked; the cancellation level under the new windows — 2027-01-01 16:15 (Ritun's requests, not a §8 item)
+
+Ritun gave new peak windows, placed a file of real trips in `docs/`, and asked:
+- for the file to be git-ignored and checked;
+- for the new windows to be set in the config;
+- whether the cancellation model needs refitting, since it was fitted on the old windows.
+
+### The config change
+
+In `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv` (CRLF, no final newline,
+edited at byte level). Ritun's windows are AM peak 08:00 up to 10:00, PM peak 15:00 up to 18:00,
+and off-peak otherwise.
+
+| key | before | now |
+|---|---|---|
+| `morning_hr_start` | 32400 (09:00) | 28800 (08:00) |
+| `morning_hr_end` | 43200 (12:00) | 35999 |
+| `evening_hr_start` | 57600 (16:00) | 54000 (15:00) |
+| `evening_hr_end` | 68400 (19:00) | 64799 |
+
+- **Both ends are inclusive**, in `NetworkBasic._draw_stochastic_tt_new` and in the
+  evaluation's peak masks. So each end is set one second before 10:00 and 18:00.
+- **Checked when loaded:** the values come in as ints. Peak redraws run 08:00–09:50 and
+  15:00–17:50, and the 10:00 and 18:00 redraws are off-peak.
+- The `##10` header now states the windows.
+- **The same keys set the evaluation's peak KPIs** (`src/evaluation/standard.py`,
+  `standard_with_peak.py`).
+- **Simulation output moves**, so the change joins the one-time re-establishment (After
+  Phase 2, step 1).
+- **Spec:** §2.5 has a new paragraph on the windows, and P2.27's bullet is marked as describing
+  the old windows.
+
+### Does the cancellation model need refitting? No
+
+I made 60 stock-greedy runs with `dev/p2_26_runs.py run --tag peakwin`: the six P2.26 days,
+seeds 42–51. I compared them with the committed `p2_26_shift3` runs, using the share of accepted
+riders who cancel.
+
+| day | requests | old windows | new windows | difference | SE |
+|---|---|---|---|---|---|
+| 2024-04-16 | 356 | 10.87% | 11.12% | +0.25 | 0.69 |
+| 2024-01-09 | 406 | 13.89% | 13.18% | −0.71 | 0.58 |
+| 2024-06-20 (reference) | 445 | 14.05% | 14.18% | +0.13 | 0.56 |
+| 2024-09-18 | 456 | 15.84% | 16.67% | +0.83 | 0.59 |
+| 2024-10-31 | 554 | 18.11% | 18.22% | +0.11 | 0.46 |
+| 2024-06-06 | 634 | 22.56% | 22.33% | −0.23 | 0.58 |
+
+- **Within noise.** The mean over days is +0.06 points (SE 0.24), and no day is beyond 1.5 SE.
+  The comparison is unpaired: the draws change, so the runs follow different sample paths.
+- **The reference day's other measures:**
+  - cancellations after an ETA rise of at least 3 min: 43.7% → 46.6%;
+  - cancellations after same-step pushes: 23.5% → 25.2%;
+  - served: 380.3 → 379.8;
+  - mean wait: 621 → 593 s;
+  - fleet km: 2,728 → 2,721.
+- **The chance of cancelling by offered wait** is unchanged within noise on every day.
+- **Why no refit is needed:**
+  - The rider model's parameters were fitted offline (`dev/fit_diffusion_model.py`) on
+    scripted waits, with no travel times involved.
+  - Only the overall level depends on the simulation, and travel-time randomness moves it
+    little: switching it off entirely adds 0.4 points (2026-12-31).
+
+### The real trips: `docs/OUTPUT_file.csv` (Ritun's, git-ignored)
+
+- **Format:** 403,904 rows and 31 columns, a spreadsheet export.
+  - The first six columns are derived (CITY_ID, RIDE_ID, `van_wait_time` and three time
+    differences). They are blank for rows without a ride ID.
+  - The last three columns hold notes (denial-rate formulas).
+- **Two services.** CITY_ID 77 is Cupertino: 215,407 rows from 2022-06-01 to 2024-11-25.
+  CITY_ID 269 is around Richmond in the East Bay (188,497 rows) and not ours.
+- **Timestamps are in whole minutes.**
+- **Rows without a ride ID.** 74,101 Cupertino rows have none, and all are unfulfilled requests:
+  Not Accepted 44,335, Out of Service Hours 17,110, Seat Unavailable 7,564, and Other Error / Skip
+  Billing 5,092. Ride IDs are unique otherwise.
+- **Cupertino's outcomes:**
+  - Completed 129,744;
+  - Not Accepted 44,335;
+  - Out of Service Hours 17,123;
+  - Cancelled 9,955;
+  - Seat Unavailable 7,564;
+  - Other Error / Skip Billing 5,539;
+  - No-Showed 1,137.
+- **Privacy.** It holds hashed rider IDs and exact coordinates, so it stays local, `.gitignore`
+  lists it (with an `# RL-GYM:` comment), and only aggregates are printed.
+- **The simulation's demand is all 2024** (confirmed for Ritun).
+  - The corpus has 101 days, `corpus_val` 12, `corpus_eval` 14 and `corpus_excluded` 5. With the
+    reference day 2024-06-20, all are Tuesdays to Thursdays from 2024-01-02 to 2024-10-31.
+  - `extra_demand/` (22 days of November–December 2023) and `tuesday/` (2023-01-03) are not in
+    the corpus.
+  - So the analysis uses 2024, Tuesday to Thursday, January to October: 38,399 completed rides
+    on 132 days.
+
+### Travel times in the real trips (2024 days)
+
+**Method.** The rides kept are:
+- solo: no other completed ride of the same vehicle overlaps, which holds for 62.5%;
+- snapped: origin and destination lie within 250 m of a network node (98.0%);
+- direct: `RIDE_DISTANCE` is 0.85–1.25 × the network's shortest distance. The median is 1.03 for
+  solo rides and 1.15 for shared ones;
+- at least 2 min of expected time.
+
+That leaves 19,940 rides. The expected time is the fastest path on `hr_h` of the pickup hour.
+Minute rounding is removed in quadrature (SD 24.5 s).
+
+| expected leg | rides | median actual ÷ expected | CV, rounding removed | simulation (2026-12-31) |
+|---|---|---|---|---|
+| 2–5 min | 1,752 | 1.12 | 0.39 | 0.21 |
+| 5–10 min | 9,197 | 0.94 | 0.32 | 0.15 |
+| 10–20 min | 7,783 | 0.96 | 0.27 | 0.12 |
+| 20–60 min | 1,208 | 1.01 | 0.22 | 0.09 |
+
+- **The hourly means are right on average.** The median ratio is 0.93–1.00 in each hour from 07
+  to 18. At 19:00 it is 1.25, but on only 87 rides.
+- **About 45% of the variance is fixed per origin–destination pair.** Within node pairs ridden
+  at least 5 times (604 pairs, 5,216 rides), the residual SD is 0.21, against 0.285 overall. The
+  snap distance does not explain it: the SD is 0.28, 0.29 and 0.27 for snaps of 0–75, 75–150 and
+  150–250 m.
+- **Little is shared between vehicles.** I measured the covariance of the log-ratio residual
+  between rides of different vehicles on the same date.
+  - **From the same origin cell:** the correlation is 0.06–0.08 at every lag, from 0–10 min to
+    6–12 h. It is 0.070 on different dates too. So it is a fixed location effect, not congestion
+    that comes and goes.
+  - **From different origin cells:** about 0 at every lag, so there is no day-level or
+    network-wide effect.
+  - **All years pooled** (2022–24, 77,223 rides) show a short-lived excess at 0–10 min: a
+    covariance of 0.0068 against 0.0036 on different dates, fading by 20–30 min. That is a
+    shared CV of at most about 0.1 per cell. P2.27's c_F of 0.3 would give about four times the
+    observed same-cell covariance.
+- **The spread does not grow with congestion.**
+  - By hour, 5–10-min legs have a CV of 0.29–0.34 in every hour.
+  - By the route's delay share at that hour (1 − T_night / T_hour, in fifths from 0.28 to 0.51),
+    the SD is 0.265, 0.258, 0.258, 0.265 and 0.279 (`congestion_vs_spread.py`).
+- **Median speed by pickup hour** (km/h): 07 31.7, 08 25.4, 09 27.1, 10 28.0, 11 27.6, 12 27.3,
+  13 27.0, 14 26.7, 15 25.8, 16 24.9, 17 23.4, 18 25.6.
+  - Ritun's windows fit: 08:00 and 17:00 are the slowest hours.
+  - 18:00 is as slow as 15:00, in the trips and in the network's means (1.84 against 1.93).
+- **Caveat:** the timestamps are whole minutes, and the pickup-to-drop-off interval includes
+  boarding and the noise of when the driver presses the button. So the ride spread is an upper
+  bound for travel time.
+
+### Ritun's direction for P2.27 (2027-01-01)
+
+**His constraints.**
+- No variation per vehicle.
+- Don't complicate the stochastic travel-time model; moving a little away from the real
+  behaviour is fine.
+- The aim is a somewhat realistic model that is useful for the RL study. He gave the trips to
+  learn about the service.
+
+**What I proposed** (awaiting his answer; the spec text of P2.27 is not yet rewritten): a
+minimal P2.27.
+- **The model:** one shared lognormal factor per H3 cell per redraw window. It has mean 1 and
+  one CV for all hours, and it multiplies today's link draw, which is otherwise unchanged. It
+  needs two keys.
+- **The target:** a CV of about 0.25 for 5–10-min legs, which needs c_F ≈ 0.25.
+- **Dropped:**
+  - the congestion-scaled CV, because the trips show no rise of spread with congestion;
+  - the motorway split, the link-CV modes and the delay baseline, which only served that CV or
+    the old windows;
+  - persistence, because it is short-lived in the data. He was asked whether to keep a short one
+    (half left after 20 min, φ ≈ 0.7 per window), which would give the agent a learnable signal.
+- **Side effect:** a link's total CV rises somewhat (0.7 → 0.76 and 0.1 → 0.27 at c_F 0.25).
+  P2.21's redraw bias grows a little with it.
+
+### Files
+
+- `studies/example_study/results/trip_data_analysis/` (git-ignored):
+  - `trip_tt.py` (`--corpus` for the 2024 days), with `trip_tt_2024_corpus.txt` and
+    `trip_tt_all_years.txt`;
+  - `congestion_vs_spread.py` and its `.txt`.
+- 60 `peakwin_*` run folders in `results/` (git-ignored).
+- **Checks with the new windows:**
+  - Env-driven greedy equals stock greedy on (2024-04-16, 42): `1_user-stats.csv`,
+    `2-0_op-stats.csv` and `final_state.csv` are byte-identical (`dev/p2_26_runs.py env`).
+  - `python -m unittest discover -s tests` ran 758 tests with 4 failures:
+    - the known `wait_normalizer_s` contract failure (2092 ≠ 1500);
+    - the three byte-gate tests of `TestPhase1ExitGate` (op-stats, user-stats and reward
+      counts against `docs/baseline_*`). These fail by construction until the one-time
+      re-establishment, as they have since the simulation changes of 2026-10-25.
+
+    Earlier entries gave 330 tests; that was a narrower run, not this discover command.
+
+## P2.27 rewritten as a minimal model — 2027-01-01 17:09 (Ritun's decisions; P2.27 not started)
+
+After the trips check (previous entry), Ritun asked for a simple, somewhat realistic model that is
+useful for RL, without variation per vehicle. Over several questions he settled the design.
+Spec §8 P2.27 is replaced with it. Nothing in `src/` changed. The previews are in
+`studies/example_study/results/cv_check_analysis/` (git-ignored), each with a `.txt` of its output.
+
+### Ritun's decisions (2027-01-01)
+
+- **One shared factor per H3 cell**, with a single CV for all hours and no congestion scaling.
+- **A memory of half after 20 min**, kept as a key, so that step 2 can test its value for RL.
+- **One link-CV pair on every road: 0.3 peak, 0.2 off-peak.** It is set through the config,
+  inside P2.27; `edges.csv` is not edited.
+- **Redraws every 5 min** (`sto_tt_update_interval` 300).
+- **Dropped:** the congestion-scaled CV, the motorway split, the link-CV modes and the delay base.
+  The reasons are in "What this rests on".
+- **Not chosen:** moving the peak/off-peak difference from the links to the shared factor. I
+  recommended it, and Ritun chose the one pair. See "How links correlate".
+- **A curiosity question: could the model work without CVs?** The answer given was to keep them.
+  - The alternatives (incidents, traffic states per area, replaying historical days, resampling
+    the trips, background traffic) need data or tuning we don't have, or they bring back variation
+    per vehicle.
+  - The trips' spread looks roughly lognormal: on 5–10-min legs the plain and robust spreads are
+    0.32 and 0.30.
+
+### What this rests on
+
+**Leg CVs on the P2.26 reference-day routes, new peak windows** (`minimal_p2_27_preview.py`). This
+is exact within one window; c_F was solved for 0.25 on 5–10-min legs.
+
+| link CVs | c_F | < 1 min | 1–2 | 2–5 | 5–10 | 10–20 | 20–60 | mean link CV² (by driving time) |
+|---|---|---|---|---|---|---|---|---|
+| file CVs (committed) | 0 | 0.537 | 0.310 | 0.228 | 0.162 | 0.118 | 0.111 | 0.296 |
+| file CVs | 0.238 | 0.600 | 0.394 | 0.317 | 0.250 | 0.188 | 0.157 | 0.378 (at 0.25) |
+| **0.3 peak / 0.2 off-peak, all roads** | **0.304** | 0.374 | 0.335 | 0.292 | 0.250 | 0.193 | 0.148 | 0.157 (at 0.30) |
+| 0.2, all roads and hours | 0.309 | 0.354 | 0.328 | 0.290 | 0.250 | 0.193 | 0.146 | 0.134 (at 0.30) |
+
+For 5–10-min legs under the chosen row, the peak gives 0.257 and off-peak 0.245.
+
+**The redraw interval** (`redraw_interval_preview.py`). It uses P2.21's bias formula per traversal,
+−m c² / (2I), weighted by driving time over 174,515 traversals. The shared factor's share is scaled
+by (1 − φ) for its memory.
+
+| model | at 10 min | at 5 min |
+|---|---|---|
+| committed (file CVs) | −0.94% | −1.89% |
+| file CVs + factor 0.24, no memory | −1.13% | −2.25% |
+| file CVs + factor 0.24, half after 20 min | −1.00% | −1.95% |
+| 0.3/0.2 + factor 0.30, no memory | −0.48% | −0.96% |
+| **0.3/0.2 + factor 0.30, half after 20 min** | **−0.28%** | **−0.48%** |
+
+- P2.21 measured −0.84% for the committed model at 10 min.
+- φ for half after 20 min is 0.707 per redraw at 10 min and 0.841 at 5 min. The factor then jumps
+  at a redraw by 0.77 and 0.56 × its spread.
+- **Redraw time,** from a throwaway run in its own folder, removed afterwards: 34 ms for 9,602
+  edges. That is 75 redraws a day (2.5 s per episode) at 10 min, and 150 (5.1 s) at 5 min.
+- The interval has to be a multiple of `time_step` (10 s), so 300 s needs no code change.
+
+**What sets the road groups apart with one pair** (`group_cv_preview.py`).
+- **The hourly means give each group its own speed and timing** (km/h):
+
+  | group | speed limit (avg) | 07 | 08 | 12 | 15 | 17 | 19 |
+  |---|---|---|---|---|---|---|---|
+  | motorway | 92 | 49 | 40 | 48 | 44 | 38 | 54 |
+  | arterial | 61 | 34 | 29 | 34 | 30 | 26 | 36 |
+  | residential | 41 | 29 | 24 | 26 | 22 | 22 | 25 |
+
+- **The swing in seconds per km differs.** At 17:00 and CV 0.3 the SD is 28 s per km on
+  motorways, 42 on arterials and 50 on residential streets.
+- **Route geometry makes their legs vary differently.** The CVs of 5–10-min legs, by the group
+  holding most of their time:
+
+  | link CVs | mostly motorway | mostly arterial | mostly residential |
+  |---|---|---|---|
+  | one pair | 0.232 | 0.244 | 0.269 |
+  | by group (0.35/0.10, 0.30/0.20, 0.20/0.15) | 0.230 | 0.245 | 0.267 |
+
+  Group-specific link CVs change legs by at most 0.003 once the factor is on.
+
+**How links correlate** (`link_correlation_preview.py`). Within one cell the correlation is
+`c_F² / (c_i c_j)`, and the shared part decays by `0.5^(min/20)`.
+
+| two links | peak | off-peak |
+|---|---|---|
+| same cell, same window | 0.48 | 0.67 |
+| 5 min apart | 0.40 | 0.56 |
+| 10 min apart | 0.33 | 0.47 |
+| 20 min apart | 0.23 | 0.33 |
+| 40 min apart | 0.12 | 0.16 |
+| different cells | 0 | 0 |
+
+- **The quirk:** links correlate less in the peak than off-peak. The peak's extra variability is
+  link noise, not shared congestion.
+- **The alternative not chosen:** links at 0.2 in all hours, with c_F 0.312 peak and 0.300
+  off-peak. It gives the same 5–10-min leg CVs (0.254 and 0.241) and correlations of 0.69 and
+  0.67.
+
+**A correction to the conversation.** I said that at CV 0.25, 1 in 10 ten-minute legs takes under
+7.5 min. The lognormal gives 7.1 min (median 9.7, 90th percentile 13.3). The spec has 7.1.
+
+### P2.27 in the spec now
+
+- **The model:** T = hourly mean × F(cell, window) × ε(link, window).
+  - F is lognormal with mean 1 and CV c_F, a standard AR(1) in log space, with φ = 0.5^(I/H).
+  - ε is today's lognormal at the config's link-CV pair.
+  - The draw order is the 37 cell draws in sorted `mid_h3_id` order, then the edges.
+- **Values:**
+  - interval 300 s;
+  - c_F about 0.30, which step 1 confirms;
+  - H = 1200 s;
+  - link CVs 0.3 / 0.2.
+- **New keys:**
+  - `sto_tt_shared_factor`, `none` or `cell`;
+  - `sto_tt_shared_cv`;
+  - `sto_tt_shared_half_life`, where 0 means no memory;
+  - `sto_tt_link_cv_peak` and `sto_tt_link_cv_offpeak`, both or neither.
+
+  Absent, they reproduce today's model draw for draw.
+- **Targets:**
+  1. a leg CV of about 0.25 for 5–10-min legs;
+  2. log F's autocorrelation of 0.5 after 20 min;
+  3. the mean ratio within 1% of today's.
+- **Step 2 includes the predictability check:** a vehicle's past 10-min lateness against its next
+  10–20 min, with H = 1200 and H = 0.
+- **Still Ritun's:** c_F after step 1, keeping the memory after step 2, and any step 3 shift.
+- **The commit message** is now `RL-GYM: correlated travel-time variability (shared factor per H3
+  cell, 5-min redraws)`.

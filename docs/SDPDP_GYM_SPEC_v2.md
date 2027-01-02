@@ -400,6 +400,16 @@ the hour of the operator folder in force (P2.22, ported from `calibration_projec
 network data comes from). Before P2.22 it was the nearest hour's (`round`), which moved vehicles
 onto the next hour's mean at h:30 or h:40 while the operator kept the current one until the hour.
 
+**The peak CV applies in the peak windows, by the redraw time.** The windows are
+`morning_hr_start/end` and `evening_hr_start/end`, in seconds, with both ends inclusive.
+- **Since 2027-01-01** (Ritun's values) they are 08:00 up to 10:00 and 15:00 up to 18:00:
+  28800–35999 and 54000–64799. The redraws at 10:00 and 18:00 are off-peak.
+- **Before**, they were 09:00–12:00 and 16:00–19:00: 32400–43200 and 57600–68400.
+- **The same keys set the evaluation's peak KPIs** (`src/evaluation/standard.py`,
+  `standard_with_peak.py`).
+- **The change moved simulation output** and joins the same re-establishment. Its effect on the
+  cancellation level is in the progress log, "Peak windows moved…" (2027-01-01).
+
 ### 2.6 Constructor side effects — the reset problem
 
 `FleetSimulationBase.__init__` does all of this on **every** instantiation:
@@ -4417,6 +4427,236 @@ log, "Open item: rider-to-rider differences in the cancellation model, on hold",
 
 ---
 
+### P2.27 — Correlated travel-time variability
+
+*Added on 2027-01-01 at Ritun's request, after Phase 2, and rewritten the same day as a minimal
+model: one shared factor per H3 cell with a short memory, one link-CV pair for every road, and
+redraws every 5 minutes. Not started.* It changes the stochastic travel-time model, which §10
+otherwise puts out of scope. Ritun made it a work item, so that line of §10 does not apply to it.
+
+Background is in four progress-log entries:
+- "Check: do per-link travel-time draws average out over a route?" (2026-12-31);
+- "Groundwork for P2.27…" (2027-01-01);
+- "Peak windows moved…" (2027-01-01), which includes the real SV Hopper trips;
+- "P2.27 rewritten as a minimal model" (2027-01-01).
+
+**Files** (expected; confirm when starting): `src/routing/NetworkBasic.py`, `src/misc/globals.py`,
+a new `tests/test_correlated_tt.py`, a calibration script under `dev/`,
+`studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`; `docs/SDPDP_GYM_SPEC_v2.md`
+(§2.5, §2.8), `docs/RL_GYM_PROGRESS.md`
+
+**The problem: per-link draws average out over a route.** `NetworkBasic.update_network` redraws
+every edge from its own lognormal, independently of every other edge and of the previous window.
+- **A leg's CV falls with its number of links:** 0.21 for 2–5-min legs, 0.15 for 5–10 min and
+  0.12 for 10–20 min (reference day, committed config).
+- **The real service varies about twice as much.** In the 2024 SV Hopper trips, the CV is 0.32
+  for 5–10-min legs, and about 0.2 between rides of the same origin–destination pair. Both
+  include boarding and button-press noise.
+- **Travel time is the weakest of the four uncertainties.** Switching its randomness off moves the
+  cancellation share by only 0.4 points.
+- **Raising link CVs cannot fix this.** A 6.5-min leg at CV 0.3 would need link CVs near 1.3, and
+  P2.21's redraw bias grows with CV².
+
+**Ritun's frame** (2027-01-01):
+- No variation per vehicle.
+- Keep the travel-time model simple.
+- A somewhat realistic model that is useful for the RL study; moving a little away from the real
+  behaviour is fine.
+
+**In the trips, little of the variation is shared** between vehicles, and it does not grow with
+the hour or with congestion. This design departs from that on purpose: a network-level model can
+lift the leg-level error to a realistic size only through a shared part.
+
+**The model.** At each redraw window `w`, for edge `e` in H3 cell `z(e)` (its `mid_h3_id`,
+resolution 7: the 37 cells of the RL zone features, §5.2 and P2.5), with `h` the redraw's hour
+clamped to 6–20 (P2.22):
+
+```
+T_e,w  = m_e,h · F_z(e),w · ε_e,w
+
+F_z,w  = exp(σ · Z_z,w − σ²/2),           σ² = ln(1 + c_F²)
+Z_z,w  = φ · Z_z,w−1 + √(1 − φ²) · η_z,w,  η ~ N(0, 1); at the first redraw Z ~ N(0, 1)
+φ      = 0.5 ^ (I / H)                     I = sto_tt_update_interval, H = the half-life
+ε_e,w  lognormal, E[ε] = 1, CV c_L: the peak or off-peak link CV by the redraw time
+```
+
+- **`m_e,h · ε_e,w` is today's draw.** The only change to it is that one CV pair can replace the
+  file's per-edge `peak_cv`/`offpeak_cv`.
+- **Both factors have mean 1 and are independent**, so the hourly means are preserved. The
+  operator keeps planning on `operator_exp_tt`, unchanged.
+- **F is shared by every edge of a cell within a window.** So it does not average out along a
+  route.
+- **The memory is set as a half-life**, so φ follows the interval. At 5-min redraws with a
+  20-min half-life, φ = 0.841 per redraw: a slow cell keeps half its slowness (in log terms) after
+  20 min, a quarter after 40.
+- **The peak windows** are those of §2.5 (08:00 up to 10:00 and 15:00 up to 18:00, since
+  2027-01-01). With 5-min redraws, the peak draws run 08:00–09:55 and 15:00–17:55.
+- **The draw order is part of the contract.** At each redraw, the 37 `η` come first, for the
+  cells in sorted `mid_h3_id` order, then the edges as today. All draws use the global
+  `np.random`. Without the shared factor there are no extra draws.
+
+**Values** (the settled design; step 1 confirms c_F):
+
+| setting | value |
+|---|---|
+| `sto_tt_update_interval` (existing key) | 600 → **300** s |
+| shared factor | one per H3 cell |
+| c_F | about **0.30** (0.304 in the 2027-01-01 preview), one value for all hours |
+| half-life H | **1200** s (20 min) |
+| link CV c_L, every road | **0.3** peak, **0.2** off-peak |
+
+**How links correlate along a route.** Two traversals in one cell and one window correlate at
+`c_F² / (c_i · c_j)`, where `1 + c² = (1 + c_F²)(1 + c_L²)`. Further apart in time, the shared part
+keeps `0.5^(minutes / 20)` of that (in log space). In different cells they are independent.
+
+| two links | peak | off-peak |
+|---|---|---|
+| same cell, same window | 0.48 | 0.67 |
+| same cell, 10 min apart | 0.33 | 0.47 |
+| same cell, 20 min apart | 0.23 | 0.33 |
+| different cells | 0 | 0 |
+
+- **A route splits into stretches, one per cell.** A typical 5–10-min leg has about 21 links in
+  2 cells, and keeps 0.78 of c_F.
+- **Consecutive legs in the same area stay linked through the memory.**
+- **Two vehicles in one cell share its factor.** On the same edge in the same window they get
+  the same time, as today.
+- **Accepted simplifications:**
+  - cell borders are hard;
+  - both directions share a factor;
+  - motorways and local streets in one cell share it;
+  - the links' own noise, not shared congestion, carries the peak's extra variability, so links
+    correlate less in the peak than off-peak.
+
+**What still sets the road groups apart** with one CV pair:
+- their hourly means, which give each group its own speed and its own timing of congestion;
+- the size of the swing in seconds per km: at 17:00, 28 s on motorways, 42 s on arterials and
+  50 s on residential streets;
+- how much routes use them;
+- through route geometry, how much their legs vary: 5–10-min legs run mostly on residential
+  streets vary at 0.27, against 0.23 on motorways.
+
+**5-min redraws, against 10:**
+- **The memory is the same.** A slow area is equally predictable 10 min ahead, and the leg
+  spread changes by about 1%.
+- **The shared factor moves in smaller steps.** At a redraw it jumps by 0.56 × its spread,
+  against 0.77.
+- **Each link's own draw changes twice as often.** It has no memory, but it is under a tenth of a
+  leg's variance.
+- **P2.21's redraw bias**, by its formula −m c² / (2I) with the memory's partial regression, is
+  about −0.48%. That is against −0.28% at 10 min and −0.84% measured for today's model.
+- **Each redraw takes 34 ms,** so 150 redraws a day add about 2.5 s to a roughly 35 s episode.
+- **The interval is a multiple of `time_step` (10 s)**, so no code change is needed for it.
+
+**Why this is useful for RL:**
+- With the memory, a vehicle's recent lateness predicts its next 10–20 min. The agent sees
+  per-candidate `lateness_pre`/`lateness_post` and the fleet-wide `wait_gap_30/60`. Greedy,
+  planning on hourly means, cannot use them.
+- Without memory, the signal would end at the next redraw.
+- This makes the environment more learnable than Cupertino: the trips show a shared part that is
+  short-lived and at most about 0.1. Step 2 tests whether the signal is strong enough to matter.
+
+**Config.** New keys get `G_` constants. Absent, they reproduce today's model draw for draw (the
+interval change itself is a config value):
+- `sto_tt_shared_factor`: `none` (the default) or `cell`.
+- `sto_tt_shared_cv`: c_F, ≥ 0.
+- `sto_tt_shared_half_life`: H in seconds, ≥ 0. 0 means no memory (φ = 0).
+- `sto_tt_link_cv_peak` and `sto_tt_link_cv_offpeak`: both or neither, ≥ 0. Set, they replace the
+  file's per-edge CVs on every edge, with or without the shared factor. `edges.csv` is not edited;
+  its per-group CVs stay as the network data from `calibration_project` gives them.
+- Refused at load:
+  - an unknown `sto_tt_shared_factor`;
+  - a negative CV or half-life;
+  - only one of the link-CV pair;
+  - `sto_tt_shared_cv` or `sto_tt_shared_half_life` set with `none`;
+  - `cell` without both of them.
+- **VERIFY:** every edge has a `mid_h3_id` among the 37 cells (37 distinct on 2026-12-31).
+- **VERIFY:** `update_network` is the only place the draws are made, and `NetworkBasicWithStore`
+  reaches it through `super().update_network` (true in P2.22).
+- The global random stream takes 37 more draws per redraw and twice as many redraws, so every
+  later draw shifts. Simulation output changes.
+
+**Targets:**
+1. **Leg CV.** The actual time of a driven leg divided by its hourly-mean time, for 5–10-min legs:
+   about **0.25**, in both periods (the preview gives 0.254 peak and 0.241 off-peak).
+   - For a 10-min leg this means 1 in 10 takes over 13.3 min, and 1 in 10 under 7.1 min.
+   - By length, the preview expects about 0.37 under 1 min, 0.34 for 1–2 min, 0.29 for 2–5 min,
+     0.19 for 10–20 min and 0.15 for 20–60 min.
+2. **Memory.** Each cell's log F has an autocorrelation of 0.5 after 20 min.
+3. **Mean.** Actual divided by expected stays within 1% of today's (0.989). P2.21's bias should
+   shrink.
+
+**Step 1, offline.** No simulation is needed.
+- Use the routes vehicles drove in the P2.26 reference-day runs.
+- Draw the model along each traversal's actual times, with 5-min windows and the memory.
+- Confirm c_F for target 1.
+
+The 2027-01-01 previews computed the within-window variance only (the scripts are in
+`results/cv_check_analysis/`).
+
+**Step 2, simulation.** Reference day, stock greedy, seeds 42–51, against the committed model's
+`peakwin` runs. Report:
+- the leg CV by length and period, and the mean ratio;
+- each cell's F autocorrelation;
+- cancellation share, lateness and the spread of pickup times;
+- `dev/p2_26_runs.py analyze`;
+- **the predictability check:** how well a vehicle's lateness over the past 10 min predicts its
+  next 10–20 min, with H = 1200 and H = 0.
+
+Also run P2.26's five training days if the cancellation level moves.
+
+**Step 3, the cancellation level.** More lateness will raise cancellations. If a day leaves
+10–20%, follow the P2.26 recipe, shifting both wait bounds (progress log, "Record: how the
+cancellation level was lowered…"). Ritun decides.
+
+**Settled with Ritun** (2027-01-01):
+- a factor per H3 cell;
+- one c_F for all hours, with no congestion scaling;
+- the 20-min half-life;
+- one link-CV pair (0.3/0.2) on every road, through the config;
+- 5-min redraws;
+- the 0.25 target.
+
+**Still his to decide:**
+- c_F after step 1;
+- whether to keep the memory after step 2's predictability check;
+- the step 3 shift, if needed.
+
+**Verification:**
+- Unit tests in `tests/test_correlated_tt.py`:
+  - keys absent: today's draws, draw for draw, with the same random-stream use;
+  - the link-CV pair replaces every edge's CV, peak or off-peak by the redraw time;
+  - F has mean 1 and CV c_F over many draws;
+  - every edge of a cell gets the same F in a window;
+  - cells are independent of each other;
+  - the autocorrelation of log F over k redraws is φᵏ with φ = 0.5^(I/H), and is 0 for H = 0;
+  - the draw order;
+  - the refusals.
+- `tests/test_stochastic_tt_schedule.py` still passes, with 300 s in the reference config.
+- In the simulation: targets 1–3, two runs on one seed byte-identical, and env-driven greedy
+  equal to stock greedy.
+- Not the byte gate: this changes simulation output, so it joins the one-time re-establishment
+  (After Phase 2, step 1).
+
+**Not in this item:**
+- P2.21 Part 2 (a vehicle keeps its draw until it leaves the edge).
+- New observation features, such as a congestion feature per zone.
+- Variation per vehicle (ruled out by Ritun).
+- Considered on 2027-01-01 and dropped:
+  - a CV scaled by congestion;
+  - a motorway/other split of the unit;
+  - link-CV modes;
+  - correlation between neighbouring cells;
+  - moving the peak/off-peak difference from the links to the shared factor. This would make peak
+    links correlate more than off-peak ones (0.69 against 0.67, instead of 0.48 against 0.67) at
+    the same leg CVs.
+- Editing `edges.csv`'s per-group CVs, which is for `calibration_project` (Ritun's).
+- Checking c_F or the half-life against real traffic data.
+
+**Commit:** `RL-GYM: correlated travel-time variability (shared factor per H3 cell, 5-min redraws)`
+
+---
+
 ### After Phase 2 — Ritun's steps, not work items
 
 In this order:
@@ -4427,7 +4667,7 @@ In this order:
    P2.4's sweep, and run a short training on the corrected simulator to size the weight sweep.
    *(The fix is done -- commit `c3a8f36`, followed by the uniform 600 s redraw schedule; §2.5.
    The rest of this step waits until the remaining simulation changes are in, so that the
-   baselines, gates, sweep and short training are re-run once. P2.21–P2.23, P2.25 and P2.26 are
+   baselines, gates, sweep and short training are re-run once. P2.21–P2.23 and P2.25–P2.27 are
    among them; P2.24 was dropped.)*
 2. **Reward weight sweep** over `w_pickup`, `w_wait`, `w_reject`, `w_cancel` and `w_decline`,
    with repositioning off, to set the weights for full-length training. Its design — the rule
@@ -4711,7 +4951,7 @@ decision point can be added without touching `SDPDPAssignmentEnv`.
 - Multi-agent formulations
 - Charging and depot decisions
 - Any modification to the diffusion cancellation, no-show, or stochastic travel time models
-  *(except P2.21, P2.22, P2.25 and P2.26, which Ritun made work items; P2.24 was dropped)*
+  *(except P2.21, P2.22 and P2.25–P2.27, which Ritun made work items; P2.24 was dropped)*
 - **Anything touching service / PUDO durations.** The mechanism in `TravelerModels.py`,
   `PlanRequest.py`, and `insertion.py` -- boarding drawn per request from the gamma fit,
   alighting from the demand file, the planner on the constant `op_const_boarding_time` (§2.5)

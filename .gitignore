@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .DS_Store
 runs/
+# RL-GYM: real SV Hopper / multi-city trip records (Ritun, 2027-01-01); local only, never committed
+docs/OUTPUT_file.csv
