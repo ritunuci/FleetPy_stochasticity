@@ -312,6 +312,18 @@ shared factor is on.
   spread, but not the common finding elsewhere that more congested roads vary more.
 - **The values are designed, not fitted to traffic data.** They are anchored to the network's
   hourly means and to the trips.
+- **Travel times do not follow demand.** The simulation uses the same hourly means every day,
+  whether it has 356 requests or 634. In the 2024 trips, busier periods run slightly slower:
+  - an hour 27% busier than usual is about 2% slower;
+  - a day 10% busier than its month's average is 1.3% slower;
+  - September and October are 4–7% slower than the hourly means, against about 2% faster in
+    January–April and June–July.
+
+  SV Hopper's dozen vans do not cause congestion. The link comes from common causes such as the
+  school calendar, weather and events, and possibly from more trips through congested spots on
+  busy days. The day and hour effects are small next to the leg spread (about 25%). The seasonal
+  gap means autumn days are slightly optimistic in the simulation. A day-level factor tied to
+  demand would be a separate item.
 
 ---
 
@@ -347,6 +359,25 @@ New keys get `G_` constants. With them absent, the old model runs draw for draw.
 - Each redraw makes 37 cell draws first, in sorted cell order, then the edge draws, all on the
   global `np.random`.
 
+### Switching back to the old model
+
+This is config only. The old model then runs draw for draw.
+
+| setting | new model | back to the old model |
+|---|---|---|
+| `sto_tt_shared_factor` | `cell` | absent or `none` |
+| `sto_tt_shared_cv`, `sto_tt_shared_half_life` | about 0.30, 1200 | absent |
+| `sto_tt_link_cv_peak`, `sto_tt_link_cv_offpeak` | 0.3, 0.2 | absent (the draws use `edges.csv`'s CVs) |
+| `sto_tt_update_interval` | 300 | **600**: the old draws every 5 minutes are not the old model |
+| `waiting_time_lower_bound`, `waiting_time_upper_bound` | as step 3 leaves them | 256.4, 1849.7, if step 3 shifted them |
+| peak windows | 28800–35999, 54000–64799 | unchanged; the windows before 2027-01-01 were 32400–43200, 57600–68400 |
+
+- **RL checkpoints.** P2.27 adds no observation features, so a policy trained under one model is
+  expected to run under the other. That is a useful robustness test, but its results are not
+  comparable to its training conditions.
+- **Byte-gate baselines.** These are re-established once, with whichever model becomes standard,
+  so runs of the other model will differ from them.
+
 ---
 
 ## 8. How it will be checked
@@ -371,6 +402,10 @@ New keys get `G_` constants. With them absent, the old model runs draw for draw.
    the level is re-tuned by shifting both wait bounds of the cancellation model (the P2.26
    recipe).
 
+**The switch-back check.** With the switch-back settings, the reference day on seed 42 must
+reproduce today's run byte for byte: `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv`
+against `results/peakwin_ref_s42`, made with the config of commit `ea57831`.
+
 **Ritun decides** the shared CV after step 1, whether to keep the memory after step 2, and any
 shift in step 3.
 
@@ -384,8 +419,10 @@ shift in step 3.
   - "Check: do per-link travel-time draws average out over a route?" (2026-12-31);
   - "Groundwork for P2.27…" (2027-01-01);
   - "Peak windows moved to Ritun's values; the real SV Hopper trips checked…" (2027-01-01);
-  - "P2.27 rewritten as a minimal model" (2027-01-01).
+  - "P2.27 rewritten as a minimal model" (2027-01-01);
+  - "Check: do busier periods have slower rides?" (2027-01-01).
 - **Scripts and outputs** (git-ignored, on the working machine only):
   - `studies/example_study/results/cv_check_analysis/` for the route CVs, the previews of the new
     model, link correlations, road groups and the redraw interval;
-  - `studies/example_study/results/trip_data_analysis/` for the real trips.
+  - `studies/example_study/results/trip_data_analysis/` for the real trips, including
+    `demand_vs_tt.py` for demand against travel times.

@@ -6707,3 +6707,82 @@ by (1 − φ) for its memory.
 - **Still Ritun's:** c_F after step 1, keeping the memory after step 2, and any step 3 shift.
 - **The commit message** is now `RL-GYM: correlated travel-time variability (shared factor per H3
   cell, 5-min redraws)`.
+
+## Check: do busier periods have slower rides? Demand against travel times in the real trips — 2027-01-01 17:48 (Ritun's question, not a §8 item)
+
+Ritun wondered whether demand and network travel times need to relate to each other. In the
+simulation they don't: every day uses the same hourly means, whether it has 356 requests or 634.
+This checks whether they relate in the real service. Nothing in `src/` or the config changed. The
+script is `studies/example_study/results/trip_data_analysis/demand_vs_tt.py`, with a `.txt` of
+its output (git-ignored).
+
+### Method
+
+- **The days:** the Cupertino trips (`docs/OUTPUT_file.csv`, CITY_ID 77) on the demand corpus's
+  days: 2024, Tuesday to Thursday, January to October (132 days).
+- **Demand:** all requests of any outcome, by `REQUEST_TIME`. That is a median of 485 a day
+  (10th–90th percentile 420–594, range 242–671). The reference day 2024-06-20 has 483 rows of any
+  outcome in the file and 300 completed rides. The simulation's demand file for that day has 445
+  requests; how the two relate was not examined here.
+- **Slowness:** log(actual ÷ expected) for the 19,940 solo direct rides, selected as in
+  `trip_tt.py`. It is centred on pickup hour and leg-length bin only, so effects of the day and the
+  month stay in. Its SD is 0.287.
+
+### Results
+
+| level | quieter periods | busier periods | association |
+|---|---|---|---|
+| day, raw | quietest quarter (439 requests): −2.6% | busiest quarter (588): +3.8% | Pearson +0.63, Spearman +0.48 |
+| **day, within its month** | demand −9.5%: **−1.4%** | demand +11.6%: **+1.3%** | Pearson +0.47, Spearman +0.29; 10% more demand ≈ 1.3% slower |
+| **hour** (1,650 day-hours, demand against that hour's usual) | demand −27%: **−2.2%** | demand +27%: **+1.9%** | weighted correlation +0.18, Spearman +0.17 |
+
+**By month:**
+
+| month | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| requests per day | 430 | 474 | 480 | 471 | 513 | 503 | 455 | 462 | 515 | 590 |
+| slower than average | −2.2% | −1.6% | −2.0% | −2.7% | +0.5% | −2.7% | −1.6% | +0.6% | **+3.9%** | **+7.2%** |
+
+Across months, requests per day and slowness have a Spearman correlation of +0.53.
+
+**Day-to-day slowness varies** by about 0.038 (SD, net of sampling noise) across all days, and by
+about 0.022 within a month.
+
+### What it means
+
+- **In the real service they relate, a little.** Busier hours and days run slightly slower, and
+  autumn (September and October) runs 4–7% slower than the network's hourly means.
+- **The cause is common causes, not the service.** SV Hopper's dozen vans do not cause
+  congestion. The likely common causes are the school calendar, weather, events and the general
+  level of activity. Part may be the trip mix: busy days may have more trips through congested
+  spots. Location was not controlled for.
+- **For the simulation the effect is small.** The day and hour effects (1–2%) are small next to
+  the leg spread P2.27 targets (about 25%). The seasonal gap is the largest: autumn days are
+  slightly optimistic in the simulation.
+- **A correction to "Peak windows moved…" above.** That entry said that rides from different
+  cells show about 0 correlation at every lag, "so there is no day-level or network-wide effect".
+  The pair-wise test there was too coarse for an effect this small, because its residual was also
+  centred on each month. This direct test finds a day-level effect of about 2% within a month,
+  linked to that day's demand.
+
+### Decision and changes (Ritun, 2027-01-01)
+
+- **Leave travel times unlinked to demand,** as a known limitation. A day-level factor tied to
+  demand could be its own item later: about 1.3% slower per 10% more demand, hidden from the
+  operator.
+- **Ritun asked whether the old travel-time model can be restored after P2.27.** It can, by
+  config only. He asked for the switch-back and a check of it to be written down.
+- **Spec §8 P2.27:**
+  - a "Switching back to the old model" list;
+  - a **VERIFY** that checkpoints run under either model;
+  - an end-to-end check in Verification: with the switch-back settings, the reference day on
+    seed 42 must reproduce `results/peakwin_ref_s42` byte for byte (`1_user-stats.csv`,
+    `2-0_op-stats.csv`, `final_state.csv`);
+  - the demand relation under "Not in this item";
+  - `docs/RL_GYM_TRAVEL_TIME_MODEL.md` added to Files, because its status line and values need
+    updating when P2.27 is done.
+- **`docs/RL_GYM_TRAVEL_TIME_MODEL.md`:**
+  - the demand relation under Limitations;
+  - a "Switching back to the old model" table;
+  - the switch-back check;
+  - this entry and the script under Sources.

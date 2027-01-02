@@ -4443,7 +4443,8 @@ Background is in four progress-log entries:
 **Files** (expected; confirm when starting): `src/routing/NetworkBasic.py`, `src/misc/globals.py`,
 a new `tests/test_correlated_tt.py`, a calibration script under `dev/`,
 `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`; `docs/SDPDP_GYM_SPEC_v2.md`
-(§2.5, §2.8), `docs/RL_GYM_PROGRESS.md`
+(§2.5, §2.8), `docs/RL_GYM_PROGRESS.md`, and `docs/RL_GYM_TRAVEL_TIME_MODEL.md` (its status line
+and the final values)
 
 **The problem: per-link draws average out over a route.** `NetworkBasic.update_network` redraws
 every edge from its own lognormal, independently of every other edge and of the previous window.
@@ -4576,6 +4577,21 @@ interval change itself is a config value):
 - The global random stream takes 37 more draws per redraw and twice as many redraws, so every
   later draw shifts. Simulation output changes.
 
+**Switching back to the old model** is config only, with no code change:
+- `sto_tt_shared_factor` absent or `none`, with `sto_tt_shared_cv` and `sto_tt_shared_half_life`
+  absent;
+- `sto_tt_link_cv_peak` and `sto_tt_link_cv_offpeak` absent, so the draws use `edges.csv`'s
+  per-group CVs again;
+- `sto_tt_update_interval` back to 600. The old draws every 300 s are not the old model;
+- if step 3 shifted the wait bounds, `waiting_time_lower_bound` and `waiting_time_upper_bound`
+  back to 256.4 and 1849.7;
+- the peak windows stay at 28800–35999 and 54000–64799. The windows before 2027-01-01 were
+  32400–43200 and 57600–68400.
+
+**VERIFY:** P2.27 adds no observation features, so a checkpoint trained under either model runs
+under the other. That is a useful robustness test, but its results are not comparable to its
+training conditions.
+
 **Targets:**
 1. **Leg CV.** The actual time of a driven leg divided by its hourly-mean time, for 5–10-min legs:
    about **0.25**, in both periods (the preview gives 0.254 peak and 0.241 off-peak).
@@ -4635,6 +4651,13 @@ cancellation level was lowered…"). Ritun decides.
 - `tests/test_stochastic_tt_schedule.py` still passes, with 300 s in the reference config.
 - In the simulation: targets 1–3, two runs on one seed byte-identical, and env-driven greedy
   equal to stock greedy.
+- **End to end, the switch-back:**
+  - With the switch-back settings applied in memory (as `cv_check_analysis/run_tt_off.py` applied
+    `stochastic_tt`), run the reference day on seed 42.
+  - Its `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` must be byte-identical to
+    `results/peakwin_ref_s42`. That is stock greedy with the config of `ea57831`, made by
+    `dev/p2_26_runs.py run --tag peakwin`.
+  - If that folder is gone, remake it from the last commit before P2.27.
 - Not the byte gate: this changes simulation output, so it joins the one-time re-establishment
   (After Phase 2, step 1).
 
@@ -4652,6 +4675,14 @@ cancellation level was lowered…"). Ritun decides.
     the same leg CVs.
 - Editing `edges.csv`'s per-group CVs, which is for `calibration_project` (Ritun's).
 - Checking c_F or the half-life against real traffic data.
+- **Linking travel times to demand.** In the 2024 trips, busier periods run slightly slower, and
+  autumn runs slower than the hourly means. The simulation uses the same hourly means every day.
+  - An hour 27% busier than usual is about 2% slower.
+  - A day 10% busier than its month's average is 1.3% slower.
+  - September and October are 4–7% slower than the hourly means.
+
+  This is kept as a known limitation (progress log, "Check: do busier periods have slower
+  rides?", 2027-01-01). A day-level factor tied to demand could be its own item.
 
 **Commit:** `RL-GYM: correlated travel-time variability (shared factor per H3 cell, 5-min redraws)`
 
