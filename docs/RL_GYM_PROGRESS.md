@@ -6786,3 +6786,361 @@ about 0.022 within a month.
   - a "Switching back to the old model" table;
   - the switch-back check;
   - this entry and the script under Sources.
+
+## P2.27 — STARTED 2027-01-01 17:53
+Files I will touch: src/routing/NetworkBasic.py, src/misc/globals.py, tests/test_correlated_tt.py
+(new), dev/p2_27_calibrate.py (new, step 1); after Ritun's step-1 decision also
+studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv, docs/SDPDP_GYM_SPEC_v2.md
+(§2.5, §2.8, P2.27), docs/RL_GYM_TRAVEL_TIME_MODEL.md, docs/RL_GYM_PROGRESS.md
+
+Ritun asked for it (2027-01-01), after the design was settled and committed (`ea57831`,
+`2322c78`, `f1db4f1`).
+
+**Plan.**
+1. The code and its unit tests, behind new keys whose absence reproduces today's model draw for
+   draw. The reference config does not switch yet.
+2. Step 1 offline: confirm c_F.
+3. Pause: c_F is Ritun's decision (spec: "Still his to decide").
+4. Then the config switch, step 2 and step 3.
+
+**Both VERIFY items of the config section hold.**
+- **Every edge has a cell.** All 9,602 edges of `base/edges.csv` have a `mid_h3_id` (15
+  hexadecimal characters), with 37 distinct cells.
+- **One draw path.** `update_network` is the only place the draws are made.
+  `NetworkBasicWithStore.update_network` only returns `super().update_network(...)`. The old
+  `_draw_stochastic_tt` is called only from the backup copies in `src/routing/Backup_files_by_Ritun/`.
+  `reset_network` calls `update_network` but is not called in a run.
+- **Each redraw time is processed once.** The log of `results/peakwin_ref_s42` shows 75 redraws
+  from 25200 to 69600, each time once. So the shared factor's memory advances exactly once per
+  redraw.
+
+## P2.27 — PAUSED 2027-01-01 18:10 — code, tests and step 1 done; c_F is Ritun's decision
+
+**Files changed:**
+- `src/misc/globals.py`: five keys, with `# RL-GYM: P2.27` comments: `G_STO_TT_SHARED_FACTOR`,
+  `G_STO_TT_SHARED_CV`, `G_STO_TT_SHARED_HALF_LIFE`, `G_STO_TT_LINK_CV_PEAK`,
+  `G_STO_TT_LINK_CV_OFFPEAK`.
+- `src/routing/NetworkBasic.py` (`# RL-GYM: P2.27`):
+  - a module-level, pure `correlated_tt_config(scenario_parameters, interval_s)`. It reads and
+    checks the keys and returns `CorrelatedTTConfig(mode, shared_cv, sigma, half_life, phi,
+    link_cvs)`, with `phi = 0.5 ** (interval / half_life)`.
+    - Refused, with the key named: an unknown mode; a value that is not a finite number ≥ 0
+      (strings and booleans included); `cell` without both of its keys; `none` with either; one
+      of the link-CV pair alone.
+  - the loader keeps each edge's `mid_h3_id` where the column exists.
+  - `_configure_stochastic_tt_schedule` ends with `_configure_correlated_tt`. With `cell`, every
+    edge needs a cell, and the cells are kept sorted.
+  - `_advance_shared_factors`: one `np.random.standard_normal` per cell, in sorted order. The
+    first redraw takes Z ~ N(0, 1), and later redraws step Z ← φZ + √(1−φ²)η. F = exp(σZ − σ²/2),
+    stored as Python floats.
+  - `update_network`'s redraw loop draws the factors first, uses the link-CV pair if set, and
+    multiplies each edge's own draw by its cell's factor.
+  - With the keys absent the loop is today's. `NetworkBasicWithStore` reaches it through
+    `super()`. `NetworkBasicCpp` overrides `loadNetwork` without `stochastic_tt` and is unaffected.
+- `tests/test_correlated_tt.py` (new, 20 tests):
+  - the config and its refusals;
+  - **keys absent: today's draws, draw for draw, with the same position of the global stream**,
+    against a verbatim copy of the old loop;
+  - the link-CV pair alone draws no extra numbers;
+  - the pair replaces every edge's CV, peak or off-peak by the redraw time (20,000 edges: CV
+    0.3 / 0.2);
+  - F has mean 1 and CV 0.3 in every window (200,000 cells), and Z stays at variance 1;
+  - every edge of a cell gets the same F in a window;
+  - cells are independent (50,000 redraws, with and without memory);
+  - the memory is φ per redraw, 0.5 after 20 min, and none at half-life 0; a CV of 0 gives F = 1;
+  - the draw order;
+  - the loader: cells read, `cell` refused without `mid_h3_id`, and `none` needs no column;
+  - the reference edges' 37 cells.
+- `dev/p2_27_calibrate.py` (new): step 1. It computes the exact leg variance under the model on
+  driven routes, with each link in the window it was entered in.
+
+The reference config is unchanged.
+
+### Checks
+
+- **A whole run with the keys absent is today's model.**
+  - `dev/p2_26_runs.py run --tag p2_27_keysabsent` (reference day, seed 42) was compared with
+    `peakwin_ref_s42`, made before the code change.
+  - `1_user-stats.csv`, `2-0_op-stats.csv` and `final_state.csv` are byte-identical.
+  - `3-0_op-dyn_atts.csv` differs only in its `perf_counter` timer columns
+    `dyn_fleetsizing_strategy` and `user_requests` (under 0.51 s), which differ between any two
+    runs.
+- **The tests.** `python -m unittest discover -s tests` ran 778 tests (758 + 20) with the same 4
+  failures as before P2.27:
+  - the known `wait_normalizer_s` contract failure (2092 ≠ 1500);
+  - the three `TestPhase1ExitGate` byte-gate tests, which fail by construction until the
+    re-establishment. Their md5s (`eff19de…`, `1a8d831…`) are the same as before the change.
+- **A smoke run with the settled settings**, applied in memory only (reference day, seed 42, c_F
+  0.313). This is not step 2:
+  - it runs;
+  - 150 redraws;
+  - the 37 cells' F over the day has mean 0.989 and CV 0.324 along one path;
+  - log F's autocorrelation after 4 redraws (20 min) averages 0.44 over cells, against 0.5 by
+    design, from one path of 146 points per cell;
+  - the cancellation share is 16.9%, against 14.2% for `peakwin_ref_s42`. That is one seed, but
+    it is the expected direction.
+
+### Step 1: c_F
+
+This uses `dev/p2_27_calibrate.py` on P2.26's reference-day routes (`p2_26_shift3_ref_s42`…`_s51`,
+7,226 legs), with link CVs 0.3 / 0.2 and the new peak windows.
+
+| case | c_F for 0.25 on 5–10-min legs | < 1 min | 1–2 | 2–5 | 5–10 | 10–20 | 20–60 | 5–10 peak / off-peak |
+|---|---|---|---|---|---|---|---|---|
+| **settled: 5-min redraws, half-life 20 min** | **0.313** | 0.381 | 0.341 | 0.295 | 0.250 | 0.192 | 0.147 | 0.257 / 0.245 |
+| 5-min redraws, no memory | 0.368 | 0.426 | 0.381 | 0.315 | 0.250 | 0.188 | 0.146 | 0.256 / 0.245 |
+| 10-min redraws, half-life 20 min | 0.312 | 0.380 | 0.340 | 0.295 | 0.250 | 0.192 | 0.147 | 0.257 / 0.245 |
+| links 0.3 / 0.2 only, no factor | — | 0.213 | 0.148 | 0.098 | 0.072 | 0.055 | 0.050 | 0.087 / 0.059 |
+
+- **The settled design needs 0.313**, against 0.304 in the preview, which computed the variance
+  within one window only. A leg spans several 5-min windows, and the memory keeps most of the
+  factor across them.
+- **Without memory it would need 0.368**, because the factor then averages out across windows.
+- **The interval makes no difference to c_F** (0.312 at 10 min).
+- **The cross-check on the `peakwin` routes** (7,203 legs) gives the same: 0.313, 0.367 and 0.312.
+- **Around the solution**, 5–10-min legs have a CV of 0.205 at c_F 0.25, 0.226 at 0.28, 0.241 at
+  0.30, 0.255 at 0.32 and 0.277 at 0.35.
+- The outputs are in `studies/example_study/results/p2_27_analysis/step1_*.json` (git-ignored).
+
+### Next, after Ritun's decision on c_F
+
+1. Switch the config: `sto_tt_update_interval` 600 → 300, and the five keys.
+2. Step 2: the reference day, seeds 42–51, against `peakwin`, with the predictability check.
+3. Step 3 if a day leaves 10–20%.
+
+The run folders `p2_27_keysabsent_ref_s42` and `p2_27_smoke_ref_s42` are in `results/`
+(git-ignored).
+
+## P2.27 — PAUSED 2027-01-01 18:37 — step 2 done; two decisions are Ritun's (keep the memory; step 3)
+
+Ritun chose **c_F = 0.31** (2027-01-01) and asked for step 2.
+
+### The config switch
+
+In `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv` (CRLF, no final newline,
+edited at byte level):
+- the `##5` header now describes the model;
+- `sto_tt_update_interval` 600 → **300**;
+- new keys: `sto_tt_shared_factor` cell, `sto_tt_shared_cv` 0.31, `sto_tt_shared_half_life` 1200,
+  `sto_tt_link_cv_peak` 0.3, `sto_tt_link_cv_offpeak` 0.2.
+
+They load as numbers. `correlated_tt_config` gives σ 0.3029 and φ 0.8409.
+
+### Tools
+
+- **`dev/p2_26_runs.py`:** `run --set KEY=VALUE` (repeatable, in memory only). With `cell`, a
+  read-only hook writes each redraw's time and factors to `p2_27_factors.json`.
+- **`dev/p2_27_check.py` (new): the step 2 analysis.**
+  - It covers legs and links (actual ÷ expected, with the run's own interval), the factors'
+    memory, predictability and the system measures.
+  - **Checked on `p2_26_shift3`,** it reproduces the 2026-12-31 figures: 5–10-min leg CV 0.149,
+    mean ratio 0.989, cancellation share 14.05%, never late 34.8%, late by more than 5 min 10.6%,
+    and pickup minus quote of 1 / 176 / 153 s.
+
+### The runs
+
+- **`p2_27`:** 60 runs, the six P2.26 days with seeds 42–51, on the committed config.
+- **`p2_27_nomem`:** 10 reference-day runs with half-life 0 and c_F 0.37, set with `--set`. That
+  is step 1's value for the same 0.25 leg CV without memory.
+
+All 70 exited with 0.
+
+### Reference day: legs (targets 1 and 3)
+
+| actual ÷ expected | before (`peakwin`) | **P2.27** | no memory |
+|---|---|---|---|
+| CV, < 1 min | 0.445 | 0.386 | 0.403 |
+| CV, 1–2 min | 0.253 | 0.340 | 0.349 |
+| CV, 2–5 min | 0.197 | 0.295 | 0.280 |
+| **CV, 5–10 min** | 0.145 | **0.248** | 0.217 |
+| CV, 10–20 min | 0.104 | 0.179 | 0.165 |
+| CV, 20–60 min | 0.088 | 0.145 | 0.135 |
+| CV, 5–10 min, peak / off-peak | 0.166 / 0.127 | 0.268 / 0.232 | 0.224 / 0.213 |
+| **mean ratio** (weighted by expected time) | 0.987 | **0.996** | **0.931** |
+
+- **Target 1 is met,** and the length profile follows step 1's (0.381 / 0.341 / 0.295 / 0.250 /
+  0.192 / 0.147).
+- **Peak and off-peak differ more than the preview said** (0.268 / 0.232, against 0.257 / 0.245).
+- **Links have total CVs of 0.37–0.44** in every group and period. That matches
+  √((1 + c_L²)(1 + c_F²) − 1) = 0.44 peak and 0.37 off-peak. The old model ranged from 0.10 to 0.85.
+
+**Mean ratio by planned leg length:**
+
+| planned length | < 1 min | 1–2 | 2–5 | 5–10 | 10–20 | 20–60 |
+|---|---|---|---|---|---|---|
+| before | 0.959 | 0.988 | 0.983 | 0.987 | 0.987 | 0.994 |
+| P2.27 | 1.022 | 1.013 | 1.001 | 0.998 | 0.991 | 1.007 |
+| no memory | 1.020 | 0.952 | 0.942 | 0.927 | 0.929 | 0.934 |
+
+- **Target 3 is met.** With the memory, the hourly means stay right on average at every length,
+  and P2.21's shortfall shrinks (0.987 → 0.996).
+- **Finding: without memory, vehicles run 5–8% faster than planned.** The likely mechanism is
+  that an area's factor, redrawn independently mid-leg, lets a vehicle cover more of its route
+  during fast draws. The memory removes most of this because each draw resembles the previous
+  one. The size is not explained by a simple limit: 1/(1 + c_F²) would give 0.88, and 0.93 is
+  observed. So I record the mechanism as likely, not proven.
+  - **A correction.** My redraw-bias estimate of 2027-01-01 (−0.96% with no memory at 5 min)
+    used link times. The relevant time is how long a vehicle stays in a cell.
+  - **Consequence:** half-life 0 is not a neutral switch-off. The switch-back to the old model
+    removes the keys, as the spec says.
+
+### Reference day: the factors (target 2) and predictability
+
+| | P2.27 | no memory |
+|---|---|---|
+| F mean / CV (37 cells × 150 redraws × 10 runs) | 1.005 / 0.310 | 0.999 / 0.370 |
+| log F autocorrelation after 5 / 10 / 20 / 30 / 40 min | 0.83 / 0.69 / **0.47** / 0.31 / 0.20 | about 0 |
+| design 0.5^(lag/20) | 0.84 / 0.71 / 0.50 / 0.35 / 0.25 | 0 |
+
+- **Target 2 is met.** Sample autocorrelations of a finite path, centred on each path's own mean,
+  run slightly low.
+
+**Predictability:** a vehicle's slowness, log(actual ÷ expected), over its links of the last 10
+min, against its next 10 and 20 min.
+
+| | before | **P2.27** | no memory |
+|---|---|---|---|
+| correlation, next 10 min | 0.004 | **0.295** | 0.035 |
+| correlation, next 20 min | −0.005 | **0.253** | 0.009 |
+| samples (next 10 min) | 11,231 | 11,056 | 10,590 |
+
+- **The memory is what creates the learnable signal.** Under P2.27 the regression slope is 0.295.
+  A vehicle that ran 30% slow over the last 10 min is expected to run 8% slow over the next 10,
+  about 50 s on a 10-min drive. The SD of a 10-min window's slowness is 0.24.
+- **Without memory, or under the old model, there is almost none.**
+- **A correction for the explainer.** Its "worth 1–2 minutes" was my estimate before
+  measuring. The measured figure is about 50 s for a vehicle 30% slow. That is to be fixed at
+  DONE.
+
+### Reference day: the system (means over seeds)
+
+| | before | **P2.27** | no memory |
+|---|---|---|---|
+| cancellation share (SD over seeds) | 14.18% (0.83) | 14.99% (1.34) | 14.41% (0.93) |
+| served | 379.8 | 375.8 | 378.7 |
+| mean wait | 593 s | 619 s | 574 s |
+| fleet km | 2,721 | 2,699 | 2,727 |
+| riders never late against the quote | 34.8% | 35.9% | 41.2% |
+| riders late by more than 5 min at some point | 10.2% | **14.1%** | 10.6% |
+| pickup minus quote: median / 90th percentile / SD | 2 / 165 / 149 s | 11 / **262** / **183** s | −10 / 172 / 162 s |
+
+- **Lateness matters more now.** The spread of pickup times widens by 23% (SD 149 → 183 s), the
+  90th percentile rises by 97 s, and 4 points more riders run more than 5 min late. For
+  comparison, switching randomness off entirely had narrowed the SD by only a fifth (153 → 129 s).
+- **The no-memory runs are less affected,** because their vehicles run faster than planned.
+
+### The cancellation level on six days (step 3)
+
+P2.27 against `peakwin`, seeds 42–51, share of accepted riders who cancel:
+
+| day | requests | before | P2.27 | difference | SE |
+|---|---|---|---|---|---|
+| 2024-04-16 | 356 | 11.12% | 10.87% | −0.25 | 0.66 |
+| 2024-01-09 | 406 | 13.18% | 13.90% | +0.72 | 0.48 |
+| 2024-06-20 (reference) | 445 | 14.18% | 14.99% | +0.80 | 0.50 |
+| 2024-09-18 | 456 | 16.67% | 16.28% | −0.39 | 0.49 |
+| 2024-10-31 | 554 | 18.22% | 18.94% | +0.72 | 0.51 |
+| 2024-06-06 | 634 | 22.33% | 21.54% | −0.79 | 0.57 |
+
+- **The level does not move:** the mean difference is +0.13 points (SE 0.22), and no day is beyond
+  1.6 SE.
+- **Cancellations after an ETA rise of at least 3 min** are 39–50% of cancellations across the
+  days (`dev/p2_26_runs.py analyze --tag p2_27`).
+- **The busiest day stays above 20%.** It was already there before P2.27 (22.3%), and Ritun
+  accepted that with P2.26's option 2. No day left 10–20% because of P2.27.
+- **So step 3 is not needed** unless Ritun wants the busiest day lowered. That is his decision.
+
+### Verification
+
+- **Env-driven greedy equals stock greedy** on (2024-04-16, 42): `1_user-stats.csv`,
+  `2-0_op-stats.csv` and `final_state.csv` are byte-identical (`dev/p2_26_runs.py env`).
+- **Two runs on one seed are byte-identical:** `p2_27_twice_ref_s42` against `p2_27_ref_s42`, the
+  three files plus `p2_27_factors.json` and `p2_26_first_read.json`.
+- **The tests.** `python -m unittest discover -s tests` with the switched config ran 778 tests with
+  the same 4 failures:
+  - `wait_normalizer_s`;
+  - the three byte-gate tests. Their md5s now differ from before (`aff3f37…`, `60847bb…`) because
+    the reference runs use the new model, and they join the one-time re-establishment.
+
+### Pending (Ritun)
+
+1. **Keep the memory?** I recommend yes. It is what makes recent lateness predictive (0.30
+   against 0.03), and without it the means are biased by about −7%.
+2. **Step 3.** I recommend no shift, because P2.27 did not move the level.
+3. **Then DONE:**
+   - spec §2.5 (the travel-time row and the redraw schedule, now 300 s) and §2.8 (a row for the
+     new keys);
+   - P2.27's text (c_F 0.31, and the no-memory finding);
+   - `docs/RL_GYM_TRAVEL_TIME_MODEL.md`: status, the final values, the measured results, and the
+     corrected RL figure.
+
+**Run folders** in `results/` (git-ignored):
+- `p2_27_*` (60), `p2_27_nomem_ref_s*` (10), `p2_27_twice_ref_s42`, `p2_27_keysabsent_ref_s42` and
+  `p2_27_smoke_ref_s42`;
+- the env folders `example_depot_time_pool_irsonly_rs_42_2024-04-16_s42_env0_pid30076_ep1` and
+  `…pid34007_ep1`;
+- the analysis outputs in `results/p2_27_analysis/`.
+
+## P2.27 — DONE 2027-01-01 19:00 — awaiting Ritun's verification
+
+**Ritun's decisions** (2027-01-01): keep the memory (half-life 1200 s), and no step 3, because the
+cancellation level did not move. With c_F 0.31 from after step 1, the reference config stays as the
+step 2 entry switched it.
+
+### Files changed in P2.27 (all uncommitted)
+
+- `src/misc/globals.py` and `src/routing/NetworkBasic.py`: the model. See "P2.27 — PAUSED …
+  code, tests and step 1 done".
+- `tests/test_correlated_tt.py` (new, 20 tests).
+- `dev/p2_27_calibrate.py` (new, step 1) and `dev/p2_27_check.py` (new, step 2).
+- `dev/p2_26_runs.py`: `run --set KEY=VALUE`, and the read-only record of the shared factors in
+  `p2_27_factors.json`.
+- `studies/example_study/scenarios/constant_config_depot_cali_sc_1.csv`:
+  - `sto_tt_update_interval` 600 → 300;
+  - `sto_tt_shared_factor` cell, `sto_tt_shared_cv` 0.31, `sto_tt_shared_half_life` 1200;
+  - `sto_tt_link_cv_peak` 0.3, `sto_tt_link_cv_offpeak` 0.2;
+  - the `##5` header.
+- **`docs/SDPDP_GYM_SPEC_v2.md`:**
+  - §2.5: the travel-time row describes the model, and the redraw schedule says 300 s since P2.27.
+  - §2.8: a row with the new keys and the peak windows.
+  - §8 P2.27:
+    - the status line is DONE, with an "Outcome" paragraph;
+    - c_F is 0.31 in the values table;
+    - the measured RL signal;
+    - "Decided by Ritun after the steps";
+    - the finding that half-life 0 is not a neutral switch-off;
+    - the correlation table for c_F 0.31 (0.49 / 0.69 in the same window, 0.34 / 0.48 after
+      10 min, 0.24 / 0.34 after 20 min), against 0.48 / 0.67, 0.33 / 0.47 and 0.23 / 0.33 at 0.30;
+    - the measured mean ratio next to the bias formula.
+- **`docs/RL_GYM_TRAVEL_TIME_MODEL.md`:**
+  - the status and summary are rewritten for the implemented model;
+  - c_F is 0.31;
+  - section 4's table holds step 2's measured values instead of the preview;
+  - **the RL figure is corrected:** "worth 1–2 minutes" becomes the measured 8%, about 50 s on a
+    10-min drive for a vehicle 30% slow, with a correlation of 0.30;
+  - a limitation: half-life 0 is not neutral;
+  - section 7 gives the values in the reference config, and the switch-back table says P2.27 did
+    not shift the wait bounds;
+  - section 8 gives the targets met, the steps done and the switch-back check passed;
+  - the new sources;
+  - the correlation table and the limitation at c_F 0.31.
+- `docs/RL_GYM_PROGRESS.md`: the P2.27 entries.
+
+### Verification (the spec's list)
+
+- **The unit tests in `tests/test_correlated_tt.py`** pass, covering every item the spec lists.
+- **`tests/test_stochastic_tt_schedule.py`** passes with 300 s in the reference config.
+- **In the simulation** (step 2 entry):
+  - targets 1–3 are met (0.248; 0.47 against 0.5; 0.996);
+  - two runs on one seed are byte-identical;
+  - env-driven greedy equals stock greedy.
+- **The end-to-end switch-back.** With the keys absent and 600 s, the reference day on seed 42
+  was byte-identical to `peakwin_ref_s42` in `1_user-stats.csv`, `2-0_op-stats.csv` and
+  `final_state.csv` (`p2_27_keysabsent_ref_s42`). That was run before the config switched, so the
+  settings came from the committed config of the time, not from memory overrides.
+- **Still open: the VERIFY that a checkpoint trained under one model runs under the other.** No
+  checkpoint has been trained under the new model yet, so it is left for the first training run.
+- **The byte gate** fails by construction: the reference runs use the new model, so it joins the
+  one-time re-establishment (After Phase 2, step 1).
+- **The full suite** ran 778 tests with the same 4 failures as before P2.27 (`wait_normalizer_s`,
+  and the three byte-gate tests).

@@ -24,6 +24,11 @@ because its `day_dir_for` resolves held-out days only, by design (G2/G3). P2.26 
 on a training day (`env`). A read-only hook records, for every accepted rider, the planned pickup the cancellation
 walk reads first, so that same-step pushes (a pickup moved before the first read) can be counted; it changes nothing
 in the simulation. A run refuses to overwrite an existing folder of the same name unless `--overwrite` is given.
+
+P2.27 additions. `run --set key=value` (repeatable) overrides a scenario parameter in memory only, for example
+`--set sto_tt_shared_half_life=0 --set sto_tt_shared_cv=0.37`. Values are read as numbers where they parse, and as
+text otherwise. With `sto_tt_shared_factor` "cell", a second read-only hook writes each redraw's time and shared factors
+to `p2_27_factors.json` in the run folder.
 """
 import argparse
 import glob
@@ -53,7 +58,7 @@ def pairs():
             print(day, seed)
 
 
-def run(tag, seed, day, overwrite=False):
+def run(tag, seed, day, overwrite=False, overrides=None):
     sys.path.insert(0, REPO)
     os.chdir(REPO)
     import numpy as np  # noqa: F401  (spec §8a: numpy first)
@@ -83,17 +88,34 @@ def run(tag, seed, day, overwrite=False):
         params[G_DAY_DIR] = "corpus"
         params[G_RQ_FILE] = f"{day}.csv"
     params[G_RANDOM_SEED] = int(seed)
+    for key, value in (overrides or {}).items():          # P2.27: in memory only
+        params[key] = value
     params[G_SCENARIO_NAME] = name_of(tag, day, seed)
     out = guard_output_dir(params, row)
     if os.path.isdir(out) and os.listdir(out) and not overwrite:
         raise FileExistsError(f"{out} exists; FleetPy would empty it. Use another --tag, or --overwrite.")
     refuse_synced_path(out, "P2.26 output")
     sim = load_simulation_environment(params)
+    net = sim.routing_engine
+    factors = {"cells": list(getattr(net, "sto_tt_cells", [])), "times": [], "factors": []}
+    correlated = getattr(net, "sto_tt_correlated", None)
+    if correlated is not None and correlated.mode == "cell":
+        advance = net._advance_shared_factors
+
+        def record():                                        # read-only: returns what the network drew
+            f = advance()
+            factors["times"].append(float(net.sim_time))
+            factors["factors"].append(list(f))
+            return f
+        net._advance_shared_factors = record
     counter = RowCounter.attach(sim)
     sim.run()
     check_episode_output(out, counter)
     with open(os.path.join(out, "p2_26_first_read.json"), "w") as fh:
         json.dump({str(k): (None if v is None else float(v)) for k, v in first_read.items()}, fh)
+    if factors["times"]:
+        with open(os.path.join(out, "p2_27_factors.json"), "w") as fh:
+            json.dump(factors, fh)
     print(out)
 
 
@@ -199,6 +221,23 @@ def analyze(tag, fit_report):
     print(pivot.to_string())
 
 
+def parse_overrides(items, ap):
+    out = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            ap.error(f"--set takes KEY=VALUE, not {item!r}")
+        value = value.strip()
+        for cast in (int, float):
+            try:
+                value = cast(value)
+                break
+            except ValueError:
+                pass
+        out[key.strip()] = value
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("what", choices=("pairs", "run", "env", "analyze"))
@@ -207,13 +246,15 @@ def main():
     ap.add_argument("--day", default=None)
     ap.add_argument("--fit", default=None)
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="run: override a scenario parameter in memory (repeatable)")
     a = ap.parse_args()
     if a.what == "pairs":
         return pairs()
     if not a.tag:
         ap.error("--tag is required")
     if a.what == "run":
-        run(a.tag, a.seed, a.day, a.overwrite)
+        run(a.tag, a.seed, a.day, a.overwrite, parse_overrides(a.set, ap))
     elif a.what == "env":
         env_run(a.tag, a.seed, a.day)
     else:

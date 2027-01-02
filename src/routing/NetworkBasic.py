@@ -35,6 +35,72 @@ from src.routing.routing_imports.Router import Router
 from src.misc.globals import *
 LOG = logging.getLogger(__name__)
 
+# RL-GYM: P2.27 -- correlated travel-time variability (spec §8, P2.27; docs/RL_GYM_TRAVEL_TIME_MODEL.md). A redraw gives
+# edge e in H3 cell z(e): T = m_e,h * F_z * eps_e, where eps_e is today's lognormal draw and F_z a lognormal factor with
+# mean 1 shared by every edge of the cell, whose log follows a standard AR(1) across redraws (a memory set as a
+# half-life). All keys are optional; absent, the draws are today's, draw for draw.
+from collections import namedtuple
+
+#: values of G_STO_TT_SHARED_FACTOR
+STO_TT_SHARED_FACTORS = ("none", "cell")
+
+#: the checked settings: mode ("none" | "cell"); shared CV, its log-SD sigma, the half-life (s) and the per-redraw
+#: carry-over phi (all None with "none"); link_cvs = (peak, off-peak) replacing every edge's CVs, or None
+CorrelatedTTConfig = namedtuple("CorrelatedTTConfig", "mode shared_cv sigma half_life phi link_cvs")
+
+
+def _is_nonnegative_number(value):
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_)) \
+        and math.isfinite(value) and value >= 0
+
+
+def correlated_tt_config(scenario_parameters, interval_s):
+    """P2.27's settings, checked: a `CorrelatedTTConfig`.
+
+    - `sto_tt_shared_factor`: absent or empty is "none" (no shared factor, no extra draws); "cell" needs both
+      `sto_tt_shared_cv` (>= 0) and `sto_tt_shared_half_life` (seconds, >= 0; 0 means no memory), which "none" refuses.
+      The factor keeps phi = 0.5 ** (interval_s / half_life) of its log deviation per redraw.
+    - `sto_tt_link_cv_peak` / `sto_tt_link_cv_offpeak`: both or neither, each >= 0. Set, they replace every edge's
+      `peak_cv` / `offpeak_cv`, with or without the shared factor.
+    Refused, with the key named: an unknown mode, a value that is not a finite number >= 0, a missing or extra key.
+    """
+    raw_mode = scenario_parameters.get(G_STO_TT_SHARED_FACTOR)
+    mode = "none" if raw_mode is None else str(raw_mode).strip().lower()
+    if mode not in STO_TT_SHARED_FACTORS:
+        raise ValueError(f"ERROR: {G_STO_TT_SHARED_FACTOR} is {raw_mode!r}, but it has to be one of "
+                         f"{STO_TT_SHARED_FACTORS}!")
+    shared = {G_STO_TT_SHARED_CV: scenario_parameters.get(G_STO_TT_SHARED_CV),
+              G_STO_TT_SHARED_HALF_LIFE: scenario_parameters.get(G_STO_TT_SHARED_HALF_LIFE)}
+    if mode == "none":
+        extra = [key for key, value in shared.items() if value is not None]
+        if extra:
+            raise ValueError(f"ERROR: {', '.join(extra)} set, but {G_STO_TT_SHARED_FACTOR} is 'none': set it to "
+                             f"'cell' or leave them empty!")
+        shared_cv = sigma = half_life = phi = None
+    else:
+        for key, value in shared.items():
+            if value is None:
+                raise ValueError(f"ERROR: {G_STO_TT_SHARED_FACTOR} is 'cell', but {key} is not set!")
+            if not _is_nonnegative_number(value):
+                raise ValueError(f"ERROR: {key} has to be a number >= 0, but it is {value!r}!")
+        shared_cv = float(shared[G_STO_TT_SHARED_CV])
+        half_life = float(shared[G_STO_TT_SHARED_HALF_LIFE])
+        sigma = math.sqrt(math.log(1.0 + shared_cv ** 2))
+        phi = 0.0 if half_life == 0 else 0.5 ** (float(interval_s) / half_life)
+    link = {G_STO_TT_LINK_CV_PEAK: scenario_parameters.get(G_STO_TT_LINK_CV_PEAK),
+            G_STO_TT_LINK_CV_OFFPEAK: scenario_parameters.get(G_STO_TT_LINK_CV_OFFPEAK)}
+    given = [key for key, value in link.items() if value is not None]
+    if len(given) == 1:
+        raise ValueError(f"ERROR: only {given[0]} is set: set both {G_STO_TT_LINK_CV_PEAK} and "
+                         f"{G_STO_TT_LINK_CV_OFFPEAK}, or neither!")
+    link_cvs = None
+    if given:
+        for key, value in link.items():
+            if not _is_nonnegative_number(value):
+                raise ValueError(f"ERROR: {key} has to be a number >= 0, but it is {value!r}!")
+        link_cvs = (float(link[G_STO_TT_LINK_CV_PEAK]), float(link[G_STO_TT_LINK_CV_OFFPEAK]))
+    return CorrelatedTTConfig(mode, shared_cv, sigma, half_life, phi, link_cvs)
+
 # import os
 # import pandas as pd
 # import imports.Router as Router
@@ -188,6 +254,7 @@ class NetworkBasic(NetworkBase):
         self.scenario_parameters = scenario_parameters
         self.hourly_tt_dict = {}  # This for storing hourly travel times from the network edge file
         self.cv_dict = {}
+        self.sto_tt_edge_cell_raw = {}  # RL-GYM: P2.27 -- (from, to) -> edges.csv's mid_h3_id, where the column exists
         self.sto_parameter_dict = {}  # This for storing the stochastic parameters from the network edge file
         self.loadNetwork(network_name_dir, network_dynamics_file_name=network_dynamics_file_name,
                          stochastic_tt=stochastic_tt, scenario_time=scenario_time,
@@ -242,6 +309,8 @@ class NetworkBasic(NetworkBase):
                     peak_cv = float(data["peak_cv"])
                     off_peak_cv = float(data["offpeak_cv"])
                     self.cv_dict[(from_node, to_node)] = (peak_cv, off_peak_cv)
+                    # RL-GYM: P2.27 -- the edge's H3 cell, read if present; used only by sto_tt_shared_factor "cell"
+                    self.sto_tt_edge_cell_raw[(from_node, to_node)] = (data.get("mid_h3_id") or "").strip()
                     # RL-GYM: P2.22 -- hr_6..hr_20 (was hr_7..hr_20), the hours of the operator folders
                     # time_21600..time_72000, so 06:00-07:00 matches time_21600 as well
                     for i in range(6, 21):
@@ -272,6 +341,48 @@ class NetworkBasic(NetworkBase):
                              f"number of seconds and a multiple of {G_SIM_TIME_STEP} ({time_step}).")
         self.sto_tt_start_time = scenario_parameters[G_SIM_START_TIME]
         self.sto_tt_update_interval = int(interval_s)
+        self._configure_correlated_tt(scenario_parameters)   # RL-GYM: P2.27
+
+    def _configure_correlated_tt(self, scenario_parameters):
+        """RL-GYM: P2.27 -- read and check the correlated-variability keys (`correlated_tt_config`).
+
+        With sto_tt_shared_factor "cell", every edge in `cv_dict` needs a cell (edges.csv's `mid_h3_id`). The cells
+        are kept in sorted order, which is the order of the shared factor's draws at each redraw. The factor's
+        state starts empty: the first redraw draws it from its stationary distribution.
+        """
+        self.sto_tt_correlated = correlated_tt_config(scenario_parameters, self.sto_tt_update_interval)
+        self.sto_tt_cells = []
+        self.sto_tt_edge_cell_index = {}
+        self.sto_tt_shared_z = None
+        self.sto_tt_shared_factors = None
+        if self.sto_tt_correlated.mode != "cell":
+            return
+        cells_raw = getattr(self, "sto_tt_edge_cell_raw", {})
+        edges = list(getattr(self, "cv_dict", {}))
+        missing = [edge for edge in edges if not cells_raw.get(edge)]
+        if missing:
+            raise ValueError(f"ERROR: {G_STO_TT_SHARED_FACTOR} is 'cell', but {len(missing)} of {len(edges)} edges "
+                             f"have no mid_h3_id in edges.csv (first: {missing[0]})!")
+        self.sto_tt_cells = sorted({cells_raw[edge] for edge in edges})
+        position = {cell: i for i, cell in enumerate(self.sto_tt_cells)}
+        self.sto_tt_edge_cell_index = {edge: position[cells_raw[edge]] for edge in edges}
+
+    def _advance_shared_factors(self):
+        """RL-GYM: P2.27 -- one redraw's step of the shared factor; returns the factors in sorted-cell order.
+
+        Draws one standard normal per cell from the global `np.random`, before any edge draw. The first call takes
+        Z from its stationary distribution, N(0, 1); later calls step the AR(1) Z <- phi Z + sqrt(1 - phi^2) eta.
+        F = exp(sigma Z - sigma^2 / 2) has mean 1 and CV sto_tt_shared_cv in every window.
+        """
+        cfg = self.sto_tt_correlated
+        eta = np.random.standard_normal(len(self.sto_tt_cells))
+        if self.sto_tt_shared_z is None:
+            z = eta
+        else:
+            z = cfg.phi * self.sto_tt_shared_z + math.sqrt(1.0 - cfg.phi ** 2) * eta
+        self.sto_tt_shared_z = z
+        self.sto_tt_shared_factors = [float(f) for f in np.exp(cfg.sigma * z - 0.5 * cfg.sigma ** 2)]
+        return self.sto_tt_shared_factors
 
     def _is_stochastic_tt_update_time(self, simulation_time):
         """True at start_time and every sto_tt_update_interval seconds after it, with no end."""
@@ -321,11 +432,19 @@ class NetworkBasic(NetworkBase):
                 # h:30 or h:40 on. Clamped to 6..20, as the loader reads. As calibration_project 2c3e598.
                 simulation_hr = int(simulation_time // 3600)
                 clamped_hr = min(max(simulation_hr, 6), 20)
+                # RL-GYM: P2.27 -- with sto_tt_shared_factor "cell", the cells' shared factors are drawn first (one
+                # normal per cell, sorted order) and multiply each edge's own draw; sto_tt_link_cv_peak/_offpeak, if
+                # set, replace every edge's CVs. Both off (the keys absent): today's loop, draw for draw.
+                correlated = self.sto_tt_correlated
+                factors = self._advance_shared_factors() if correlated.mode == "cell" else None
                 for key, value in self.cv_dict.items():
                     from_node, to_node = key
                     mean_tt = self.hourly_tt_dict[(from_node, to_node, f"hr_{clamped_hr}")]
-                    peak_cv, off_peak_cv = value
-                    self._set_stoch_edge_tt(from_node, to_node, self._draw_stochastic_tt_new(simulation_time, mean_tt, peak_cv, off_peak_cv))
+                    peak_cv, off_peak_cv = value if correlated.link_cvs is None else correlated.link_cvs
+                    draw = self._draw_stochastic_tt_new(simulation_time, mean_tt, peak_cv, off_peak_cv)
+                    if factors is not None:
+                        draw = draw * factors[self.sto_tt_edge_cell_index[key]]
+                    self._set_stoch_edge_tt(from_node, to_node, draw)
         if update_state:
             if self.travel_time_file_folders.get(simulation_time, None) is not None:  # Santi: this is what the operator considers for the routing tasks!
                 LOG.info(f"OPERATOR NETWORK UPDATE HAPPENED HERE FOR SIMULATION TIME {simulation_time}")

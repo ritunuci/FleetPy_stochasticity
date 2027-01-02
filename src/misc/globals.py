@@ -37,6 +37,12 @@ G_RL_MODE = "rl_mode"           # RL-GYM: simulation is driven by the gym enviro
 G_LOG_GUROBI = "log_gurobi" # optional; if True gurobi output file written -> default False
 G_STO_TIME_STAMPS = "sto_time_stamps"        # Stochastic time stamps # Ritun added -- no longer read: replaced by G_STO_TT_UPDATE_INTERVAL
 G_STO_TT_UPDATE_INTERVAL = "sto_tt_update_interval"  # seconds between stochastic travel-time redraws, from start_time on
+# RL-GYM: P2.27 -- correlated travel-time variability. All optional; absent, the draws are today's, draw for draw.
+G_STO_TT_SHARED_FACTOR = "sto_tt_shared_factor"        # "none" (default) or "cell": one factor per H3 cell (mid_h3_id)
+G_STO_TT_SHARED_CV = "sto_tt_shared_cv"                # CV of the shared factor (mean 1, lognormal); needs "cell"
+G_STO_TT_SHARED_HALF_LIFE = "sto_tt_shared_half_life"  # seconds for the factor's log deviation to halve; 0 = no memory
+G_STO_TT_LINK_CV_PEAK = "sto_tt_link_cv_peak"          # one peak CV for every edge, replacing edges.csv's peak_cv
+G_STO_TT_LINK_CV_OFFPEAK = "sto_tt_link_cv_offpeak"    # one off-peak CV for every edge; both or neither of the pair
 G_STO_TRAVEL_TIME = "sto_travel_time"
 G_OP_TT_BUFFER = "op_tt_buffer"             # Ritun added
 G_LOGIT_MODEL_PARAMS_STAGE_ONE = "logit_model_params_stage_one"

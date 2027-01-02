@@ -347,7 +347,7 @@ Callers live in `FleetSimulationBase.update_sim_state_fleets` around lines 647
 
 | Uncertainty | Implemented? | Where |
 |---|---|---|
-| Travel time | Yes | `NetworkBasic`, `stochastic_tt = TRUE`. Every edge is redrawn at `start_time` and every `sto_tt_update_interval` seconds (600) after it, with no end, so the post-`end_time` tail is redrawn too. Vehicles move on the draws; operator routing uses `operator_exp_tt` (below). |
+| Travel time | Yes | `NetworkBasic`, `stochastic_tt = TRUE`. Every edge is redrawn at `start_time` and every `sto_tt_update_interval` seconds (300 since P2.27; 600 before) after it, with no end, so the post-`end_time` tail is redrawn too. Since P2.27 each draw is the edge's own lognormal draw around the hourly mean, at one CV pair for every road (`sto_tt_link_cv_peak` 0.3 / `sto_tt_link_cv_offpeak` 0.2), times a factor shared by the edge's H3 cell (`sto_tt_shared_factor = cell`, CV `sto_tt_shared_cv` 0.31, memory `sto_tt_shared_half_life` 1200 s). With those keys absent the model is the one before P2.27, draw for draw (§8, P2.27; `docs/RL_GYM_TRAVEL_TIME_MODEL.md`). Vehicles move on the draws; operator routing uses `operator_exp_tt` (below). |
 | Post-match booking cancellation | Yes | `FleetSimulationBase._check_request_cancellations_diffusion_model`, with the diffusion model in `RequestBase.decision_model`. Since P2.25 the rider can judge the remaining wait plus a broken-promise term (`gdm_wait_measure = remaining`, `gdm_broken_promise_weight`; the ETA follows the overdue rule `max(planned pickup, now)`), and `decision_threshold_upper` and `max_decision_time` can be left empty: no final keep and no deadline, so reaching `decision_threshold_lower` is the cancellation. With those keys absent the model is the one before P2.25, draw for draw. The reference config uses the revised model since P2.26, with parameters fitted to design targets (§2.8; §8, P2.26). |
 | Rider no-show | Yes | `BasicRequest_no_show`, `PoolingIRSOnly.sim_veh_no_show_requests_cleanup` |
 | **Service duration at stops** | **Yes — boarding drawn per request, alighting from the data** | **Boarding:** with `draw_stochastic_PU = TRUE`, `BasicRequest_no_show.sample_PU_duration` (`TravelerModels.py`) draws each request's `duration_pudo_boarding` from a gamma fit in minutes (`PU_gamma_dist_shape` 0.800782948, `PU_gamma_dist_loc` 0, `PU_gamma_dist_scale` 1.082305279), times 60 for seconds: mean 52.0 s, median 32.6 s. **Alighting:** `duration_pudo_alighting` still comes from the demand file column `pudo_alighting_duration` (a constant 30 s on `2024-06-20.csv`). Both are carried on `PlanRequest` as `real_duration_boarding` / `real_duration_alighting` and set the stop time vehicles actually spend. With `insertion_with_heterogenous_PUDO_duration = FALSE`, the **planner** assumes the constant `op_const_boarding_time = 300.0` while the **realized** duration is the draw. That planner-versus-reality gap *is* the service duration uncertainty. The draws come from numpy's global stream right after `load_demand_file`'s `np.random.seed(1712 × seed)`, one per request in request-time order: deterministic per (day, seed) and identical for greedy and RL on the same pair, but they shift every later draw on that stream (rider decline, the diffusion term, travel time). A non-empty `column_PUDO_duration_boarding` would take precedence over the draw, so it is left empty. *(Changed after Phase 2, commit `1bcccd1`: boarding came from the demand file column `actual_pudo_boarding_duration` — mean 56 s, range 0–473 s on `2024-06-20.csv`. Ritun replaced it with the gamma draw and retired the data-column version.)* |
@@ -370,8 +370,8 @@ only into the nodes' `travel_infos_stochastic_*`, which `move_along_route` reads
 the edge, so the edges -- and Dijkstra, and the cache -- carry `operator_exp_tt` alone. The
 operator plans on expected travel times; vehicles drive on realized ones.
 
-**The redraw schedule** followed: `sto_tt_update_interval` (600 s) from `start_time`, open-ended,
-replacing the explicit `sto_time_stamps` list. That list sat two minutes off the ten-minute grid
+**The redraw schedule** followed: `sto_tt_update_interval` (600 s; 300 s since P2.27) from
+`start_time`, open-ended, replacing the explicit `sto_time_stamps` list. That list sat two minutes off the ten-minute grid
 by mistake (07:00, then 07:02, 07:12, …) and ended at a fixed time, so a change of `end_time`
 needed a hand edit; `sto_time_stamps` is no longer read. `stochastic_tt` alone now decides
 whether vehicles move on the draws -- the schedule used to double as that switch. With the
@@ -458,6 +458,7 @@ Key parameters:
 | `op_max_wait_time` | **1500.0** |
 | `waiting_time_lower_bound` / `waiting_time_upper_bound` | **256.4 / 1849.7** (diffusion model: fitted in P2.26 as 76.4 / 1669.7, then both 3 min later by Ritun's option 2; were 700 / 1500) |
 | diffusion model, other keys (P2.26) | `gdm_wait_measure = remaining`, `gdm_broken_promise_weight = 0.76`, `diffusion_model_time_step = 1`, `decision_feedback_rate = 0.996386` (memory 277 s), `random_term_variance = 103.13`, `decision_threshold_lower = −220.82`; `decision_threshold_upper`, `max_decision_time` and `max_dec_time_def_state_lower_bound` empty (off); `ETA_update_interval = 10` |
+| stochastic travel time (P2.27) | `sto_tt_update_interval = 300` (was 600); `sto_tt_shared_factor = cell`, `sto_tt_shared_cv = 0.31`, `sto_tt_shared_half_life = 1200`; `sto_tt_link_cv_peak` / `sto_tt_link_cv_offpeak` = 0.3 / 0.2, replacing `edges.csv`'s per-group CVs; peak windows `morning_hr_start/end` 28800 / 35999 and `evening_hr_start/end` 54000 / 64799 (since 2027-01-01) |
 | `rider_decline_model` | **`none`** (P2.23; `logit` and `ramp` still selectable, §2.3) |
 | `rider_accept_w50` / `rider_accept_scale` | 1100 / 200 (logit only; unread under `none`) |
 | `rider_decline_max_wait_time` | 1500.0 (ramp only; unread under `none`) |
@@ -4431,8 +4432,23 @@ log, "Open item: rider-to-rider differences in the cancellation model, on hold",
 
 *Added on 2027-01-01 at Ritun's request, after Phase 2, and rewritten the same day as a minimal
 model: one shared factor per H3 cell with a short memory, one link-CV pair for every road, and
-redraws every 5 minutes. Not started.* It changes the stochastic travel-time model, which §10
-otherwise puts out of scope. Ritun made it a work item, so that line of §10 does not apply to it.
+redraws every 5 minutes. DONE on 2027-01-01, in the reference config since then.* It changes the
+stochastic travel-time model, which §10 otherwise puts out of scope. Ritun made it a work item, so
+that line of §10 does not apply to it.
+
+**Outcome** (progress log, "P2.27 — DONE", 2027-01-01):
+- **All three targets are met** on the reference day, 10 seeds:
+  - the 5–10-min leg CV is 0.248;
+  - log F keeps an autocorrelation of 0.47 after 20 min;
+  - the mean ratio is 0.996, against 0.987 before.
+- **Recent slowness now predicts.** A vehicle's slowness over the last 10 min correlates 0.30
+  with its next 10 min, against 0.00 before and 0.03 without the memory. A vehicle 30% slow is
+  expected to run about 8% slow next.
+- **More riders run late:** 14.1% are more than 5 min late, against 10.2%, and the SD of pickup
+  minus quote is 183 s, against 149 s.
+- **The cancellation level did not move:** +0.13 points over P2.26's six days. So there was no
+  step 3.
+- **Ritun's decisions:** c_F 0.31, keep the memory, no step 3.
 
 Background is in four progress-log entries:
 - "Check: do per-link travel-time draws average out over a route?" (2026-12-31);
@@ -4496,13 +4512,13 @@ Z_z,w  = φ · Z_z,w−1 + √(1 − φ²) · η_z,w,  η ~ N(0, 1); at the firs
   cells in sorted `mid_h3_id` order, then the edges as today. All draws use the global
   `np.random`. Without the shared factor there are no extra draws.
 
-**Values** (the settled design; step 1 confirms c_F):
+**Values** (in the reference config since 2027-01-01):
 
 | setting | value |
 |---|---|
 | `sto_tt_update_interval` (existing key) | 600 → **300** s |
 | shared factor | one per H3 cell |
-| c_F | about **0.30** (0.304 in the 2027-01-01 preview), one value for all hours |
+| c_F | **0.31** (Ritun, after step 1 gave 0.313; the 2027-01-01 preview said 0.304), one value for all hours |
 | half-life H | **1200** s (20 min) |
 | link CV c_L, every road | **0.3** peak, **0.2** off-peak |
 
@@ -4512,9 +4528,9 @@ keeps `0.5^(minutes / 20)` of that (in log space). In different cells they are i
 
 | two links | peak | off-peak |
 |---|---|---|
-| same cell, same window | 0.48 | 0.67 |
-| same cell, 10 min apart | 0.33 | 0.47 |
-| same cell, 20 min apart | 0.23 | 0.33 |
+| same cell, same window | 0.49 | 0.69 |
+| same cell, 10 min apart | 0.34 | 0.48 |
+| same cell, 20 min apart | 0.24 | 0.34 |
 | different cells | 0 | 0 |
 
 - **A route splits into stretches, one per cell.** A typical 5–10-min leg has about 21 links in
@@ -4545,7 +4561,8 @@ keeps `0.5^(minutes / 20)` of that (in log space). In different cells they are i
 - **Each link's own draw changes twice as often.** It has no memory, but it is under a tenth of a
   leg's variance.
 - **P2.21's redraw bias**, by its formula −m c² / (2I) with the memory's partial regression, is
-  about −0.48%. That is against −0.28% at 10 min and −0.84% measured for today's model.
+  about −0.48%. That is against −0.28% at 10 min and −0.84% measured for the old model. Measured
+  in step 2, the mean ratio is 0.996, against 0.987.
 - **Each redraw takes 34 ms,** so 150 redraws a day add about 2.5 s to a roughly 35 s episode.
 - **The interval is a multiple of `time_step` (10 s)**, so no code change is needed for it.
 
@@ -4555,7 +4572,9 @@ keeps `0.5^(minutes / 20)` of that (in log space). In different cells they are i
   planning on hourly means, cannot use them.
 - Without memory, the signal would end at the next redraw.
 - This makes the environment more learnable than Cupertino: the trips show a shared part that is
-  short-lived and at most about 0.1. Step 2 tests whether the signal is strong enough to matter.
+  short-lived and at most about 0.1.
+- **Measured in step 2:** the signal is moderate. Recent slowness correlates 0.30 with the next
+  10 min, and a vehicle 30% slow is expected to run 8% slow next, about 50 s on a 10-min drive.
 
 **Config.** New keys get `G_` constants. Absent, they reproduce today's model draw for draw (the
 interval change itself is a config value):
@@ -4633,10 +4652,18 @@ cancellation level was lowered…"). Ritun decides.
 - 5-min redraws;
 - the 0.25 target.
 
-**Still his to decide:**
-- c_F after step 1;
-- whether to keep the memory after step 2's predictability check;
-- the step 3 shift, if needed.
+**Decided by Ritun after the steps** (2027-01-01):
+- c_F 0.31 after step 1;
+- keep the memory after step 2's predictability check;
+- no step 3, because the cancellation level did not move.
+
+**A finding of step 2: half-life 0 is not a neutral switch-off.**
+- Without the memory (half-life 0, c_F 0.37 for the same leg CV), vehicles run 5–8% faster than
+  planned at every leg length: a mean ratio of 0.93.
+- The likely cause is that independent redraws of an area's factor in the middle of a leg let the
+  vehicle cover more ground during fast draws. The size is not fully explained.
+- So `sto_tt_shared_half_life = 0` is for tests only. Switching back to the old model removes the
+  keys.
 
 **Verification:**
 - Unit tests in `tests/test_correlated_tt.py`:
@@ -4671,8 +4698,8 @@ cancellation level was lowered…"). Ritun decides.
   - link-CV modes;
   - correlation between neighbouring cells;
   - moving the peak/off-peak difference from the links to the shared factor. This would make peak
-    links correlate more than off-peak ones (0.69 against 0.67, instead of 0.48 against 0.67) at
-    the same leg CVs.
+    links correlate more than off-peak ones (0.69 against 0.67, instead of 0.48 against 0.67,
+    computed at c_F 0.30) at the same leg CVs.
 - Editing `edges.csv`'s per-group CVs, which is for `calibration_project` (Ritun's).
 - Checking c_F or the half-life against real traffic data.
 - **Linking travel times to demand.** In the 2024 trips, busier periods run slightly slower, and

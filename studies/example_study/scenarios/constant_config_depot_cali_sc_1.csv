@@ -55,9 +55,14 @@ gdm_broken_promise_weight,0.76
 ##4,Fleet configuration
 op_act_fs_file,example_active_fleetsize.csv
 op_dyn_fs_method,TimeBasedFS
-##5,Stochastic tt config
+##5,"Stochastic tt config - P2.27 (2027-01-01): redraws every 5 min; one lognormal factor per H3 cell (mean 1, CV sto_tt_shared_cv, half-life sto_tt_shared_half_life s) times each link's own draw at one CV pair for every road"
 stochastic_tt,TRUE
-sto_tt_update_interval,600
+sto_tt_update_interval,300
+sto_tt_shared_factor,cell
+sto_tt_shared_cv,0.31
+sto_tt_shared_half_life,1200
+sto_tt_link_cv_peak,0.3
+sto_tt_link_cv_offpeak,0.2
 ##6,Misc (These are not being used)
 logit_model_params_stage_one,0.0078;-3.0294
 logit_model_params_stage_two,0.0452;-2.5817
